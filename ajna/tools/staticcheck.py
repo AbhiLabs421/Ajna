@@ -13,8 +13,6 @@ and .env files git would pick up. Values are masked in the output, so the
 scan does not itself leak what it found into a transcript.
 """
 
-import ast
-import importlib.util
 import json
 import math
 import os
@@ -24,7 +22,10 @@ import subprocess
 import sys
 
 from . import SKIP_DIRS, Result, register
-from .. import repair, ui
+from .. import lazy, repair, ui
+
+ast = lazy.module("ast")
+importlib_util = lazy.module("importlib.util")
 
 MAX_FILES = 8000
 MAX_BYTES = 2 * 1024 * 1024
@@ -147,7 +148,7 @@ def _python_problems(path, text, root, stdlib, found):
             if top in stdlib or top in local or top == "__future__":
                 continue
             try:
-                spec = importlib.util.find_spec(top)   # a top-level lookup runs no code
+                spec = importlib_util.find_spec(top)   # a top-level lookup runs no code
             except (ImportError, ValueError):
                 spec = None
             if spec is None:

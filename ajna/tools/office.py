@@ -11,7 +11,9 @@ import os
 
 from . import Result, register
 from .. import office, ui
-from ..office import sheets as sheetlib
+from .. import lazy
+
+sheetlib = lazy.module("ajna.office.sheets")
 
 
 def _target(ctx, path):
@@ -133,8 +135,8 @@ def sheet(ctx, path, action=None, sheet=None, range=None, query=None,
             if not spec:
                 last = min(nrows, sheetlib.RENDER_ROWS)
                 spec = "A1:%s%d" % (sheetlib.col_letter(ncols - 1), last)
-            r0, c0, grid = book.rows(name, spec)
-            body = sheetlib.table(r0, c0, grid, book.formulas(name),
+            r0, c0, grid, fmls = book.window(name, spec)
+            body = sheetlib.table(r0, c0, grid, fmls,
                                          all_formulas=bool(formulas))
             shown_to = r0 + len(grid)
             note = ""

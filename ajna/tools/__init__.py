@@ -38,11 +38,13 @@ TRIGGERS = [
     (r"http request|endpoint|status code|headers|\bcurl\b|api call", ("curl",)),
     (r"image|picture|png|photo|recolou?r|restyle|palette", ("imagine", "recolour", "restyle")),
 ]
-_TRIGGERS = [(re.compile(p, re.I), names) for p, names in TRIGGERS]
+_TRIGGERS = []
 
 
 def triggered(text):
     """Tools a request's wording says will be needed."""
+    if not _TRIGGERS:      # compiled on first use: startup pays nothing for them
+        _TRIGGERS.extend((re.compile(p, re.I), names) for p, names in TRIGGERS)
     wanted = set()
     for pattern, names in _TRIGGERS:
         if pattern.search(text or ""):

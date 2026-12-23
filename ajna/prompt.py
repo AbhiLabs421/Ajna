@@ -1,8 +1,8 @@
 """System prompt construction and project context discovery."""
 
 import os
-import platform
 import subprocess
+import sys
 import time
 
 CONTEXT_FILES = ("AJNA.md", ".ajna/AJNA.md", "AGENTS.md", "CLAUDE.md", ".cursorrules")
@@ -297,7 +297,7 @@ def _environment(root, cfg):
         "## Environment",
         "",
         "Working directory: %s" % root,
-        "Platform: %s (%s)" % (platform.system(), os.name),
+        "Platform: %s (%s)" % (_os_name(), os.name),
         "Shell: %s" % describe(cfg.get("shell")),
         "Today: %s" % time.strftime("%Y-%m-%d"),
         "Model: %s" % cfg.model,
@@ -346,20 +346,42 @@ def _traps():
         "      open(path, \"w\", encoding=\"utf-8\", newline=\"\\n\")")
 
 
+def _os_name():
+    """The OS by name, without platform.system().
+
+    On Windows platform.system() starts `cmd /c ver` to read the version --
+    a whole process, ~70 ms of every session start, for one word.
+    """
+    if sys.platform.startswith("win"):
+        return "Windows"
+    if sys.platform == "darwin":
+        return "macOS"
+    if sys.platform.startswith("linux"):
+        return "Linux"
+    return sys.platform
+
+
 def _git_summary(root):
-    if not os.path.isdir(os.path.join(root, ".git")):
+    # `.git` is a file, not a folder, in a worktree or a submodule -- and
+    # ajna's own --worktree mode puts the agent in exactly that.
+    if not os.path.exists(os.path.join(root, ".git")):
         return "Git repository: no"
     try:
+        # One process, not two: --branch puts the branch on the first line.
         proc = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=root, capture_output=True, timeout=3,
-        )
-        branch = proc.stdout.decode("utf-8", "replace").strip() or "?"
-        proc = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain=v1", "--branch"],
             cwd=root, capture_output=True, timeout=5,
+            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
         )
-        dirty = len([l for l in proc.stdout.decode("utf-8", "replace").splitlines() if l])
+        lines = proc.stdout.decode("utf-8", "replace").splitlines()
+        head = lines[0][3:] if lines and lines[0].startswith("## ") else "?"
+        if head.startswith("No commits yet on "):
+            branch = head[len("No commits yet on "):]
+        elif head.startswith("HEAD (no branch)"):
+            branch = "detached HEAD"
+        else:
+            branch = head.split("...")[0].split(" ")[0] or "?"
+        dirty = len([l for l in lines[1:] if l])
     except Exception:
         return "Git repository: yes"
     return "Git repository: yes (branch %s, %d uncommitted change%s)" % (

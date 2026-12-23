@@ -46,6 +46,7 @@ import os
 import re
 import time
 
+from . import capped
 from .tools import SKIP_DIRS
 
 READ_ONLY = ("read", "ls", "glob", "grep")
@@ -263,7 +264,7 @@ class Recon:
     def _classify(self, path, rel):
         try:
             with open(path, "rb") as fh:
-                text = fh.read(MAX_SCAN_BYTES).decode("utf-8", "replace")
+                text = capped.read(fh, MAX_SCAN_BYTES)[:MAX_SCAN_BYTES].decode("utf-8", "replace")
         except OSError:
             return
         lower_rel = rel.lower()

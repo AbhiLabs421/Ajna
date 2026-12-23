@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![Tests](https://img.shields.io/badge/tests-1099%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1110%20passing-brightgreen)
 
 A terminal coding agent in pure Python: **zero third-party packages**, no build
 step, no virtualenv, and it starts in about a fifth of a second. Bring a key
@@ -30,6 +30,7 @@ actually break, and refuses tests that cannot fail.
 | --- | --- |
 | **Proof, not promises** | `prove` runs the tests before and after a fix to show the fix is what made them pass. `/xray` maps which files are risky to touch: how much depends on each one, and how many tests would notice if it broke. Test files that cannot fail (asserts that only run on an exception, and the like) come back as an error. |
 | **Everyday work without a shell** | `git` (status, diff, log, blame), `files` (move, copy, delete to a recoverable trash), `check` (syntax and missing imports, nothing run), `secrets` (leaked keys, masked), `calc` (exact math and dates), `convert` (base64, hashes, JSON queries, JWT), `sqlite` (read-only by default), `archive` (zip-slip safe), `sysinfo`. Each replaces a shell command an agent would otherwise need a sandbox to run safely. |
+| **Fast and small** | A session starts in ~230 ms and uses ~5 MB above Python. Heavy libraries load only when a tool needs them; PDFs and spreadsheets are read without holding the file several times over. |
 | **Fits free tiers** | Only 14 core tools are sent with each request; the rest are listed by name and sent when a task needs them. A request is about 5k tokens instead of 11k, so it fits limits like Groq's 7k tokens a minute. |
 | **Excel, Word, PDF, PowerPoint** | `read` opens .pdf, .docx, .xlsx, .pptx, .odt and .ods as text, with no library and no Office installed. `sheet` reads ranges, finds cells and writes real .xlsx files; `doc` picks PDF pages and writes .docx from markdown. PDFs locked with no open password (most "secured" bank statements) open too. |
 | **A full security audit** | `/audit quick\|standard\|deep` maps the project, sends one read-only hunter per attack class (any language), gives every finding to a skeptic verifier, and writes REPORT.md. Findings that quote code which is not in the file are thrown out before anyone pays to verify them. |
@@ -578,6 +579,55 @@ Live, on a real bug, with `gpt-oss:120b`:
 
 The `shell` run said OK and proved nothing. `prove` is the line that means
 something: the same test fails on the code as it was eleven seconds earlier.
+
+## Fast and small, the way Rust would do it
+
+Ajna stays pure Python: no compiler, nothing to install, every file readable.
+What it takes from Rust is the discipline: you do not pay for what you do
+not use, you do not copy what you can stream, every limit is fixed in
+advance, and every claim is measured.
+
+Measured back to back on the same machine (Windows, Python 3.10):
+
+| | before | after |
+| --- | --- | --- |
+| session ready (config, 31 tools, system prompt) | 490 ms | **231 ms** |
+| memory of a session, above Python itself | 10.6 MB | **5.1 MB** |
+| modules loaded at start | 211 | 143 |
+| reading a 400-page PDF, peak memory | 217 MB | **26 MB** |
+| reading a 20,000-row spreadsheet, peak memory | 112 MB | **23 MB** |
+| first `docs` search (builds the index) | 9.4 s, 142 MB | **5.3 s, 66 MB** |
+| `grep` for a word over Python's own library | ~1.1 s | **~0.6 s** |
+
+What did it, and the trap each one hit:
+
+- **Nothing heavy loads until it is used.** `ajna/lazy.py` stands in for
+  `import sqlite3` and loads the module on first use. The archive, database,
+  spreadsheet, web and hashing tools used to load their libraries in every
+  session. A test now fails if any of them is imported at startup again.
+- **A size cap is not an allocation.** `fh.read(cap)` allocates `cap` bytes
+  before reading: a 64 MB cap cost 67 MB to read a 1 KB file. The PDF reader's
+  200 MB cap made a 300 KB PDF peak at 210 MB. `ajna/capped.py` reads what the
+  file holds, still within the cap.
+- **Stream, do not hold.** A sheet is parsed row by row, and each row is
+  dropped once read; a range keeps only the cells inside it.
+- **Two subprocesses were one too many.** The prompt asked git for the branch
+  and then the status; `--branch` gives both. And `platform.system()` starts
+  `cmd /c ver` on Windows to name the OS; that was 70 ms of every start.
+- **grep asks the whole file first.** As ripgrep does: the run of plain
+  characters every match must contain (`main` in `\bmain\b`) is looked for
+  in the raw bytes before decoding, then the regex runs once over the whole
+  file before any line is split. The first version broke two things, both
+  caught by comparing old and new output on 20 patterns: `^import os$` found
+  0 of 457 matches in CRLF files, and case-insensitive search must also match
+  the Kelvin sign and the long s, which bytes cannot see. Anchored patterns
+  now skip the prefilter, and non-ASCII files never trust the byte check.
+  On a pattern most files match, the prefilter is overhead, about 5%.
+
+What it does not do: make Python as fast as Rust. Threads do not run Python
+in parallel, and processes would cost memory, which is the other goal. For an
+agent, most of the wait is the model; what Python costs shows up at startup,
+in memory, and in tools that read many files, and those are what was cut.
 
 ## Everyday tools that need no shell
 
@@ -1601,7 +1651,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1099 tests
+python -m unittest discover -s tests -v     # 1110 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

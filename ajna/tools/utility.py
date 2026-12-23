@@ -8,32 +8,43 @@ what they parse: `calc` walks the expression's syntax tree and allows only
 numbers, operators and a fixed list of math functions.
 """
 
-import ast
 import base64
 import binascii
-import csv
 import datetime
 import hashlib
-import html
 import io
 import json
 import math
 import operator
 import os
 import re
-import urllib.parse
-import uuid
 
 from . import Result, register
+from .. import lazy
+
+ast = lazy.module("ast")
+csv = lazy.module("csv")
+html = lazy.module("html")
+uuid = lazy.module("uuid")
+urllib_parse = lazy.module("urllib.parse")
 
 # --- calc -------------------------------------------------------------------
 
-_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
-        ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
-        ast.Mod: operator.mod, ast.Pow: operator.pow}
-_UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
-_CMP = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
-        ast.GtE: operator.ge, ast.Eq: operator.eq, ast.NotEq: operator.ne}
+_TABLES = None
+
+
+def _tables():
+    """The allowed operators, built on first use (ast loads lazily)."""
+    global _TABLES
+    if _TABLES is None:
+        ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+               ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
+               ast.Mod: operator.mod, ast.Pow: operator.pow}
+        unary = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+        cmp = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
+               ast.GtE: operator.ge, ast.Eq: operator.eq, ast.NotEq: operator.ne}
+        _TABLES = (ops, unary, cmp)
+    return _TABLES
 
 
 def _guard_factorial(n):
@@ -61,6 +72,7 @@ CONSTS = {"pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf}
 
 
 def _eval(node):
+    _OPS, _UNARY, _CMP = _tables()
     if isinstance(node, ast.Expression):
         return _eval(node.body)
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, complex)) \
@@ -346,9 +358,9 @@ def convert(ctx, action, text=None, path=None, algorithm="sha256", query=None, c
             decoded = binascii.unhexlify(re.sub(r"[^0-9A-Fa-f]", "", data))
             return Result(decoded.decode("utf-8", "replace"))
         if action == "url-encode":
-            return Result(urllib.parse.quote(data, safe=""))
+            return Result(urllib_parse.quote(data, safe=""))
         if action == "url-decode":
-            return Result(urllib.parse.unquote_plus(data))
+            return Result(urllib_parse.unquote_plus(data))
         if action == "html-escape":
             return Result(html.escape(data))
         if action == "html-unescape":

@@ -51,6 +51,7 @@ import sysconfig
 import time
 
 from .config import HOME_DIR
+from . import capped
 
 INDEX_DIR = os.path.join(HOME_DIR, "index")
 FORMAT = 3
@@ -305,7 +306,7 @@ def project_imports(project_root, cap=4000):
             break
         try:
             with open(path, "rb") as fh:
-                blob = fh.read(MAX_FILE_BYTES)
+                blob = capped.read(fh, MAX_FILE_BYTES)[:MAX_FILE_BYTES]
             tree = ast.parse(blob.decode("utf-8", "replace"), filename=path)
         except (OSError, SyntaxError, ValueError, RecursionError):
             continue
@@ -493,7 +494,7 @@ class Index:
             symbols = {}
             try:
                 with open(path, "rb") as fh:
-                    source = fh.read(MAX_FILE_BYTES).decode("utf-8", "replace")
+                    source = capped.read(fh, MAX_FILE_BYTES)[:MAX_FILE_BYTES].decode("utf-8", "replace")
                 module = doc["n"].rsplit(".", 1)[0]
                 for item in extract(source, path, module.split(".")[0]):
                     symbols[item["l"]] = (item["s"], item["d"])
@@ -585,7 +586,7 @@ def build(project_root, progress=None, file_cap=40000, scope="project"):
 
             try:
                 with open(long_safe(path), "rb") as fh:
-                    return path, fh.read(MAX_FILE_BYTES)
+                    return path, capped.read(fh, MAX_FILE_BYTES)[:MAX_FILE_BYTES]
             except OSError:
                 return path, None
 

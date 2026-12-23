@@ -15,8 +15,9 @@ import os
 import re
 
 from . import OfficeError, kind
+from .. import capped
 from .package import (Archive, attr, child, children, descendants, escape,
-                      local, rel_id, write_zip)
+                      local, refuse_doctype, rel_id, write_zip)
 
 MAX_CELLS = 2_000_000          # read no further than this, whatever the file says
 MAX_REPEAT = 1000              # ODS "repeated" runs beyond this are padding
@@ -136,6 +137,7 @@ class Workbook:
         self.kind = kind(path)
         self._grids = {}
         self._formulas = {}
+        self._dims = {}
         if self.kind in (".xlsx", ".xlsm"):
             self._open_xlsx()
         elif self.kind == ".ods":
@@ -209,34 +211,89 @@ class Workbook:
                 dates.add(i)
         return dates
 
-    def _load_xlsx(self, name):
-        tree = self.archive.xml(self._parts[name])
-        data = child(tree, "sheetData")
-        grid = {}
-        formulas = {}
-        next_row = 0
-        cells = 0
-        for row in (children(data, "row") if data is not None else []):
-            r = attr(row, "r")
-            r = int(r) - 1 if r and r.isdigit() else next_row
-            next_row = r + 1
-            next_col = 0
-            for c in children(row, "c"):
-                cells += 1
-                if cells > MAX_CELLS:
+    def _stream_xlsx(self, name):
+        """Yield (row, col, value, formula) one cell at a time.
+
+        Rows are parsed as they arrive and dropped once read, so memory holds
+        one row of XML, not the sheet: the 20,000-row test sheet went from a
+        112 MB peak to a few MB."""
+        import xml.etree.ElementTree as ET
+        where = "%s:%s" % (self.path, self._parts[name])
+        fh = self.archive.stream(self._parts[name])
+        parser = ET.XMLPullParser(events=("start", "end"))
+        holder = None
+        next_row = cells = 0
+        first = True
+        try:
+            while True:
+                chunk = fh.read(1 << 16)
+                if first:
+                    refuse_doctype(chunk, where)
+                    first = False
+                if not chunk:
                     break
-                ref = attr(c, "r")
-                if ref:
-                    _r, col = split_ref(ref)
-                else:
-                    col = next_col
-                next_col = col + 1
-                value = self._xlsx_value(c)
-                f = child(c, "f")
-                if f is not None and f.text:
-                    formulas[(r, col)] = "=" + f.text
-                if value is not None and value != "":
-                    grid[(r, col)] = value
+                try:
+                    parser.feed(chunk)
+                    events = list(parser.read_events())
+                except ET.ParseError as exc:
+                    raise OfficeError("%s is damaged: %s" % (where, exc))
+                for event, el in events:
+                    tag = local(el.tag)
+                    if event == "start":
+                        if tag == "sheetData":
+                            holder = el
+                        continue
+                    if tag != "row":
+                        continue
+                    r = attr(el, "r")
+                    r = int(r) - 1 if r and r.isdigit() else next_row
+                    next_row = r + 1
+                    next_col = 0
+                    for c in el:
+                        if local(c.tag) != "c":
+                            continue
+                        cells += 1
+                        if cells > MAX_CELLS:
+                            return
+                        ref = attr(c, "r")
+                        if ref:
+                            _r, col = split_ref(ref)
+                        else:
+                            col = next_col
+                        next_col = col + 1
+                        f = child(c, "f")
+                        yield (r, col, self._xlsx_value(c),
+                               "=" + f.text if f is not None and f.text else None)
+                    if holder is not None:
+                        holder.remove(el)      # the only child left: O(1)
+                    else:
+                        el.clear()
+        finally:
+            fh.close()
+
+    def _scan_xlsx(self, name, keep=None):
+        """(cells kept, formulas kept, (rows, cols)) in one pass; `keep(r, c)`
+        decides what is stored, the size is counted from everything."""
+        grid, formulas = {}, {}
+        max_r = max_c = -1
+        for r, c, value, formula in self._stream_xlsx(name):
+            has_value = value is not None and value != ""
+            if has_value or formula:
+                if r > max_r:
+                    max_r = r
+                if c > max_c:
+                    max_c = c
+                if keep is None or keep(r, c):
+                    if has_value:
+                        grid[(r, c)] = value
+                    if formula:
+                        formulas[(r, c)] = formula
+        dims = (max_r + 1, max_c + 1) if max_r >= 0 else (0, 0)
+        self._dims[name] = dims
+        return grid, formulas, dims
+
+    def _load_xlsx(self, name):
+        grid, formulas, _dims = self._scan_xlsx(name)
         self._formulas[name] = formulas
         return grid
 
@@ -385,19 +442,51 @@ class Workbook:
         return self._formulas.get(name, {})
 
     def dimensions(self, sheet=None):
+        name = self.resolve_sheet(sheet)
+        if name in self._dims:
+            return self._dims[name]
+        if self.kind in (".xlsx", ".xlsm") and name not in self._grids:
+            return self._scan_xlsx(name, keep=lambda r, c: False)[2]
         # A formula with no saved result still occupies its cell.
         keys = set(self.grid(sheet)) | set(self.formulas(sheet))
         if not keys:
             return 0, 0
         return (max(r for r, _ in keys) + 1, max(c for _, c in keys) + 1)
 
+    def window(self, sheet=None, cell_range=None):
+        """(first row, first col, [[value, ...]], formulas) for a range,
+        trimmed to where there is data. A sheet not already loaded whole is
+        streamed, keeping only the cells inside the range."""
+        name = self.resolve_sheet(sheet)
+        if name is None:
+            return 0, 0, [], {}
+        if self.kind in (".xlsx", ".xlsm") and name not in self._grids:
+            bounds = parse_range(cell_range) if cell_range else None
+            if bounds:
+                a, b, c, d = bounds
+                keep = lambda r, col: a <= r <= c and b <= col <= d  # noqa: E731
+            else:
+                keep = None
+            grid, formulas, (nrows, ncols) = self._scan_xlsx(name, keep)
+            if keep is None:
+                self._grids[name] = grid
+                self._formulas[name] = formulas
+        else:
+            grid = self.grid(name)
+            formulas = self.formulas(name)
+            nrows, ncols = self.dimensions(name)
+        r0, c0, rows = self._cut(grid, nrows, ncols, cell_range)
+        return r0, c0, rows, formulas
+
     def rows(self, sheet=None, cell_range=None):
         """(first row index, first col index, [[value, ...], ...]) for a range,
         trimmed to where there is data."""
-        grid = self.grid(sheet)
-        if not grid:
+        return self.window(sheet, cell_range)[:3]
+
+    @staticmethod
+    def _cut(grid, nrows, ncols, cell_range):
+        if not nrows:
             return 0, 0, []
-        nrows, ncols = self.dimensions(sheet)
         r0, c0, r1, c1 = 0, 0, nrows - 1, ncols - 1
         if cell_range:
             a, b, c, d = parse_range(cell_range)
@@ -469,7 +558,7 @@ def _odf_inline(element):
 
 def _read_capped(path, cap=64 * 1024 * 1024):
     with open(path, "rb") as fh:
-        data = fh.read(cap + 1)
+        data = capped.read(fh, cap)
     if len(data) > cap:
         raise OfficeError("%s is over %d MB; read it with offset/limit instead"
                           % (path, cap // (1024 * 1024)))
@@ -557,14 +646,15 @@ def render_all(path, max_rows=RENDER_ROWS):
     try:
         out = []
         for name in book.sheet_names:
+            # One pass: the first rows are kept, the size is counted.
+            r0, c0, rows, formulas = book.window(name, "1:%d" % max_rows)
             nrows, ncols = book.dimensions(name)
             out.append("## Sheet: %s (%d rows x %d columns)" % (name, nrows, ncols))
             if not nrows:
                 out.append("(empty)")
                 continue
             last = min(nrows, max_rows)
-            r0, c0, rows = book.rows(name, "A1:%s%d" % (col_letter(ncols - 1), last))
-            out.append(table(r0, c0, rows, book.formulas(name)))
+            out.append(table(r0, c0, rows, formulas))
             if nrows > last:
                 out.append("(%d more rows; use the `sheet` tool with a range "
                            "like A%d:%s%d)" % (nrows - last, last + 1,
@@ -582,11 +672,14 @@ def find(book, query, sheet=None, limit=200):
     names = [book.resolve_sheet(sheet)] if sheet else book.sheet_names
     hits = []
     for name in names:
-        grid = book.grid(name)
-        for (r, c) in sorted(grid):
-            if needle in show(grid[(r, c)]).lower():
-                hits.append("%s!%s%d: %s" % (name, col_letter(c), r + 1,
-                                             show(grid[(r, c)])))
+        if book.kind in (".xlsx", ".xlsm") and name not in book._grids:
+            cells = ((r, c, v) for r, c, v, _f in book._stream_xlsx(name))
+        else:
+            grid = book.grid(name)
+            cells = ((r, c, grid[(r, c)]) for (r, c) in sorted(grid))
+        for r, c, value in cells:
+            if value is not None and needle in show(value).lower():
+                hits.append("%s!%s%d: %s" % (name, col_letter(c), r + 1, show(value)))
                 if len(hits) >= limit:
                     return hits
     return hits

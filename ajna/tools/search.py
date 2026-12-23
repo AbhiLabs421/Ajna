@@ -207,9 +207,63 @@ def grep(ctx, pattern, path=None, glob=None, mode="content",
                   meta={"count": total})
 
 
+def _required_literal(rx):
+    """The longest run of ASCII characters every match of `rx` must contain,
+    as bytes, or None. Read from the parsed pattern, so only characters at
+    the top level of the sequence count: anything under a branch, a group or
+    an optional repeat might be skipped by a match."""
+    try:
+        try:
+            from re import _parser as parser          # Python 3.11+
+            from re import _constants as constants
+        except ImportError:
+            import sre_parse as parser                 # noqa: F401
+            import sre_constants as constants
+        parsed = parser.parse(rx.pattern, rx.flags)
+    except Exception:
+        return None
+    best, run = b"", bytearray()
+    for op, arg in parsed:
+        if op is constants.LITERAL and arg < 128:
+            run.append(arg)
+            continue
+        if op is constants.AT:
+            continue        # zero-width (\b, ^ ...): consumes nothing, keeps the run
+        if len(run) > len(best):
+            best = bytes(run)
+        run = bytearray()
+    if len(run) > len(best):
+        best = bytes(run)
+    return best if len(best) >= 2 else None
+
+
 def _scan(paths, rx, context):
     """Search many files concurrently; returns [(path, [(lineno, text)])]."""
     from concurrent.futures import ThreadPoolExecutor
+
+    # ripgrep's first trick: ask the whole file once, in C, before paying for
+    # splitlines() and a Python-level loop over every line. Most files do not
+    # match, and for them this is the entire cost. The prefilter may say
+    # "maybe" too often but must never say "no" wrongly, so it is skipped for
+    # anchored patterns: ^ and $ mean "line" to the per-line loop, which also
+    # ends lines at CR (every CRLF file), and the first version of this made
+    # "^import os$" find 0 of 457 matches. Anchored patterns also match most
+    # files, where a prefilter is pure overhead -- measured, it was slower.
+    whole = None
+    if not any(token in rx.pattern for token in ("^", "$", "\\A", "\\Z")):
+        try:
+            whole = re.compile(rx.pattern, rx.flags | re.MULTILINE)
+        except re.error:
+            whole = None
+
+    # ripgrep's second trick: most patterns contain a run of plain characters
+    # every match must include ("main" in \bmain\b, "Error" in class \w+Error).
+    # Looking for those bytes in the raw file, before decoding it, rules out
+    # most files at memchr speed.
+    literal = _required_literal(rx)
+    lowered = bool(rx.flags & re.IGNORECASE)
+    if literal is not None and lowered:
+        literal = literal.lower()
 
     def scan_one(filepath):
         try:
@@ -221,10 +275,22 @@ def _scan(paths, rx, context):
             return None
         if b"\x00" in blob[:4096]:
             return None
+        if literal is not None:
+            if not lowered:
+                if literal not in blob:
+                    return None
+            # Case-insensitive matching also pairs k with the Kelvin sign and
+            # s with the long s, which bytes.lower() knows nothing about; so
+            # only a pure-ASCII file can be ruled out by its bytes.
+            elif blob.isascii() and literal not in blob.lower():
+                return None
         try:
             text = blob.decode("utf-8")
         except UnicodeDecodeError:
             text = blob.decode("latin-1", "replace")
+        del blob                      # the decoded text is all that is needed now
+        if whole is not None and not whole.search(text):
+            return None
 
         hits = []
         lines = text.splitlines()

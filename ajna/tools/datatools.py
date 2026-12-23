@@ -13,19 +13,21 @@ sysinfo  what this machine has: OS, Python, disk, memory, and which
          programs run are a fixed list, each with its version flag.
 """
 
-import concurrent.futures
 import os
-import platform
 import shutil
-import sqlite3
 import subprocess
 import sys
-import tarfile
 import time
-import zipfile
 
 from . import SKIP_DIRS, Result, register
-from .. import ui
+from .. import lazy, ui
+
+# Each of these is needed by one action of one tool; none at startup.
+concurrent = lazy.module("concurrent.futures")
+platform = lazy.module("platform")
+sqlite3 = lazy.module("sqlite3")
+tarfile = lazy.module("tarfile")
+zipfile = lazy.module("zipfile")
 
 # --- sqlite -------------------------------------------------------------------
 
@@ -486,7 +488,7 @@ def sysinfo(ctx, tools=None):
         names = [str(t).strip().lower() for t in (tools if isinstance(tools, list) else [tools])]
         known = dict(TOOLS)
         wanted = [(n, known.get(n, ["--version"])) for n in names if n.replace("-", "").isalnum()]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+    with concurrent.ThreadPoolExecutor(max_workers=12) as pool:
         results = list(pool.map(lambda t: _version(*t), wanted))
     have = [(n, v) for n, v in results if v]
     missing = [n for n, v in results if not v]

@@ -110,6 +110,20 @@ class Archive:
         self.spent += len(data)
         return data
 
+    def stream(self, name):
+        """The part as a file object, for parts too big to hold as one tree
+        (a 20,000-row sheet parsed whole peaked at 112 MB)."""
+        real = name if name in self.names else self._lower.get(name.lower())
+        if real is None:
+            raise OfficeError("%s has no part %s" % (self.path, name))
+        info = self.zip.getinfo(real)
+        if info.file_size > MAX_MEMBER or self.spent + info.file_size > MAX_TOTAL:
+            raise OfficeError("%s: part %s is too large to open safely"
+                              % (self.path, name))
+        self.spent += info.file_size
+        # A zip member never yields more than its declared size.
+        return self.zip.open(real)
+
     def xml(self, name):
         return parse_xml(self.bytes(name), "%s:%s" % (self.path, name))
 
@@ -139,11 +153,15 @@ class Archive:
         return found
 
 
-def parse_xml(data, where="document"):
+def refuse_doctype(data, where="document"):
     head = data[:4096].lstrip()
     if b"<!DOCTYPE" in head or b"<!ENTITY" in data[:65536]:
         raise OfficeError("%s declares a DOCTYPE, which no office format "
                           "uses; refusing to parse it" % where)
+
+
+def parse_xml(data, where="document"):
+    refuse_doctype(data, where)
     try:
         return ET.fromstring(data)
     except ET.ParseError as exc:

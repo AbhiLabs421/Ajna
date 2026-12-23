@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from . import capped
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -124,7 +125,7 @@ def request(url, method="GET", headers=None, body=None,
                 response.status = raw.status
                 response.reason = raw.reason or ""
                 response.headers = list(raw.headers.items())
-                response.body = raw.read(MAX_BODY)
+                response.body = capped.read(raw, MAX_BODY)[:MAX_BODY]
                 response.url = current
                 break
         except urllib.error.HTTPError as exc:
@@ -146,7 +147,7 @@ def request(url, method="GET", headers=None, body=None,
             response.status = exc.code
             response.reason = exc.reason or ""
             response.headers = list(exc.headers.items()) if exc.headers else []
-            response.body = exc.read(MAX_BODY) if hasattr(exc, "read") else b""
+            response.body = capped.read(exc, MAX_BODY)[:MAX_BODY] if hasattr(exc, "read") else b""
             response.url = current
             break
     else:

@@ -27,6 +27,7 @@ import re
 import zlib
 
 from . import OfficeError
+from .. import capped
 
 MAX_FILE = 200 * 1024 * 1024
 MAX_STREAM = 64 * 1024 * 1024
@@ -452,7 +453,7 @@ _STREAM_START = re.compile(rb"stream(\r\n|\n|\r)?")
 class Document:
     def __init__(self, path):
         with open(path, "rb") as fh:
-            data = fh.read(MAX_FILE + 1)
+            data = capped.read(fh, MAX_FILE)
         if len(data) > MAX_FILE:
             raise PDFError("%s is over %d MB" % (path, MAX_FILE // (1024 * 1024)))
         start = data.find(b"%PDF-")

@@ -1,11 +1,17 @@
 """Planning and network tools."""
 
-import html
 import json
 import re
-import urllib.error
-import urllib.parse
-import urllib.request
+import types
+
+from .. import lazy
+
+# Loaded on first use: urllib.request pulls in http.client and the email
+# package, ~70 ms and several MB that sessions without web access never need.
+urllib = types.SimpleNamespace(request=lazy.module("urllib.request"),
+                               parse=lazy.module("urllib.parse"),
+                               error=lazy.module("urllib.error"))
+html = lazy.module("html")
 
 from . import Result, register
 from .. import ui
