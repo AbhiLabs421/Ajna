@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![Tests](https://img.shields.io/badge/tests-1110%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1128%20passing-brightgreen)
 
 A terminal coding agent in pure Python: **zero third-party packages**, no build
 step, no virtualenv, and it starts in about a fifth of a second. Bring a key
@@ -24,14 +24,15 @@ actually break, and refuses tests that cannot fail.
 
 ## What's in 0.2
 
-31 built-in tools and a set of checks that run without the model deciding to:
+35 built-in tools and a set of checks that run without the model deciding to:
 
 | | |
 | --- | --- |
 | **Proof, not promises** | `prove` runs the tests before and after a fix to show the fix is what made them pass. `/xray` maps which files are risky to touch: how much depends on each one, and how many tests would notice if it broke. Test files that cannot fail (asserts that only run on an exception, and the like) come back as an error. |
 | **Everyday work without a shell** | `git` (status, diff, log, blame), `files` (move, copy, delete to a recoverable trash), `check` (syntax and missing imports, nothing run), `secrets` (leaked keys, masked), `calc` (exact math and dates), `convert` (base64, hashes, JSON queries, JWT), `sqlite` (read-only by default), `archive` (zip-slip safe), `sysinfo`. Each replaces a shell command an agent would otherwise need a sandbox to run safely. |
+| **Edits code as code** | `outline` shows a file's structure instead of its text, `rename` follows a Python name through imports and scopes, `patch` changes several files or none, `impact` lists the tests a change can break. |
 | **Fast and small** | A session starts in ~230 ms and uses ~5 MB above Python. Heavy libraries load only when a tool needs them; PDFs and spreadsheets are read without holding the file several times over. |
-| **Fits free tiers** | Only 14 core tools are sent with each request; the rest are listed by name and sent when a task needs them. A request is about 5k tokens instead of 11k, so it fits limits like Groq's 7k tokens a minute. |
+| **Fits free tiers** | Only 15 core tools are sent with each request; the rest are listed by name and sent when a task needs them. A request is about 5k tokens instead of 11k, so it fits limits like Groq's 7k tokens a minute. |
 | **Excel, Word, PDF, PowerPoint** | `read` opens .pdf, .docx, .xlsx, .pptx, .odt and .ods as text, with no library and no Office installed. `sheet` reads ranges, finds cells and writes real .xlsx files; `doc` picks PDF pages and writes .docx from markdown. PDFs locked with no open password (most "secured" bank statements) open too. |
 | **A full security audit** | `/audit quick\|standard\|deep` maps the project, sends one read-only hunter per attack class (any language), gives every finding to a skeptic verifier, and writes REPORT.md. Findings that quote code which is not in the file are thrown out before anyone pays to verify them. |
 | **Security that proves itself** | `audit` finds vulnerabilities in *your* project and keeps only the ones it can demonstrate by running them. |
@@ -197,6 +198,10 @@ needs the opposite; handed a raw line it mis-parses the same command.
 | `notebook` | read and edit a `.ipynb` by cell |
 | `audit` | find vulnerabilities and prove each one by running it; `profile` runs the full multi-agent audit |
 | `sheet` | spreadsheets: list sheets, read a range, find a value, write .xlsx/.csv |
+| `outline` | a file's classes and functions with line ranges |
+| `patch` | apply a unified diff or `*** Begin Patch` to several files, all or nothing |
+| `rename` | rename a Python function, class or variable everywhere it is used |
+| `impact` | the test files a change can break, from the import graph |
 | `git` | status, diff, log, show, blame, branches; read-only, no shell |
 | `files` | move, copy, mkdir, delete to a recoverable trash, restore |
 | `check` | files that do not parse, conflict markers, missing imports, stray breakpoints |
@@ -629,6 +634,30 @@ in parallel, and processes would cost memory, which is the other goal. For an
 agent, most of the wait is the model; what Python costs shows up at startup,
 in memory, and in tools that read many files, and those are what was cut.
 
+## Tools that see code, not text
+
+- **`outline`** gives the classes, methods and functions of a file with their
+  line ranges, so a 2,000-line file costs a few dozen lines to navigate.
+  Python is parsed; other languages are matched by declaration form.
+- **`rename`** walks the syntax tree with real scoping. `parse` the function
+  is renamed through `from m import parse`, `m.parse`, star imports,
+  annotations, f-strings and `__all__`; `parse` the method, parameter, local
+  variable or loop variable is not. It refuses when the new name is already
+  used in a file it would touch, and lists comments and strings that still
+  say the old name.
+- **`patch`** takes a unified diff or the `*** Begin Patch` format. Every
+  hunk is located before anything is written. It stays inside the workspace,
+  never replaces an existing file by a move, puts deleted files in the trash,
+  and puts everything back if a write fails part-way.
+- **`impact`** lists the test files a change can reach through the import
+  graph, and says so when it cannot narrow the answer.
+
+The first version of these had seven bugs that a normal demo did not show: it
+renamed methods along with the function they shared a name with, lost the
+first of two sections for one file, and could delete outside the workspace.
+Each is now a test. As a harder check, six of ajna's own names were renamed in
+a copy, 488 places in total, and 167 of its tests still passed there.
+
 ## Everyday tools that need no shell
 
 Most of what an agent runs `shell` for is not building or testing. It is
@@ -678,8 +707,8 @@ accept 7k input tokens a minute, so a request carrying every schema failed
 before the model saw it. Measured on this project: the system prompt plus all
 31 schemas was ~11k tokens; with the default `tool_set: "lean"` it is ~5k.
 
-Lean means: 14 core tools (read, write, edit, ls, glob, grep, shell, todo,
-fetch, agent, git, files, calc, check) are always sent; the others are listed
+Lean means: 15 core tools (read, write, edit, ls, glob, grep, shell, todo,
+fetch, agent, git, files, calc, check, outline) are always sent; the others are listed
 by name in the system prompt and their schemas join the request when the
 task's wording calls for them (`.xlsx` brings `sheet`, "secret" brings
 `secrets`) or when the model uses one. Set `"tool_set": "all"` in
@@ -1651,7 +1680,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1110 tests
+python -m unittest discover -s tests -v     # 1128 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

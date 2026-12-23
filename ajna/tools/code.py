@@ -153,7 +153,6 @@ def outline(ctx, path, depth=2):
         if text is None:
             return Result.fail("%s is not a source file outline understands; use read"
                                % ctx.rel(target))
-        ctx.read_files.setdefault(target, os.path.getmtime(target))
         return Result(text, display=ui.c("  %d entries" % (text.count("\n")), "grey"))
     parts = []
     count = 0
@@ -362,63 +361,94 @@ def patch(ctx, patch):
     except PatchError as exc:
         return Result.fail(str(exc))
 
-    planned = []          # (target, old text, new text or None, style, notes, dest)
+    from .fileops import _protected, _trash
+
+    def locate(path):
+        target = ctx.resolve(path)
+        if not ctx.inside(target) or _protected(ctx, target):
+            raise PatchError("%s is outside the workspace (or inside .git)." % path)
+        return target
+
+    # target -> {old, new, style, notes, dest}. One entry per file: a patch may
+    # come back to the same file, and its second part applies to the result of
+    # the first.
+    plan = {}
     try:
         for change in changes:
-            target = ctx.resolve(change.path)
+            target = locate(change.path)
             if change.action == "add":
-                if os.path.exists(target):
-                    raise PatchError("%s already exists; patch it instead of adding it" % change.path)
-                planned.append((target, "", "\n".join(change.content) + "\n", None, [], None))
+                if os.path.exists(target) or target in plan:
+                    raise PatchError("%s already exists; patch it instead of adding it." % change.path)
+                plan[target] = {"old": None, "new": "\n".join(change.content) + "\n",
+                                "style": Style(newline=os.linesep), "notes": [], "dest": None}
                 continue
-            if not os.path.isfile(target):
-                raise PatchError("%s does not exist" % change.path)
-            text, style, error = _read_text(target)
-            if error:
-                raise PatchError("cannot read %s: %s" % (change.path, error))
-            if target in ctx.read_files and os.path.getmtime(target) > ctx.read_files[target] + 0.001:
-                raise PatchError("%s changed on disk since it was read; read it again" % change.path)
+            step = plan.get(target)
+            if step is None:
+                if not os.path.isfile(target):
+                    raise PatchError("%s does not exist." % change.path)
+                text, style, error = _read_text(target)
+                if error:
+                    raise PatchError("cannot read %s: %s." % (change.path, error))
+                if os.path.getmtime(target) > ctx.read_files.get(target, float("inf")) + 0.001:
+                    raise PatchError("%s changed on disk since it was read; read it again." % change.path)
+                step = plan[target] = {"old": text, "new": text, "style": style, "notes": [], "dest": None}
+            if step["new"] is None:
+                raise PatchError("%s is deleted and changed in the same patch." % change.path)
             if change.action == "delete":
-                planned.append((target, text, None, style, [], None))
+                step["new"] = None
                 continue
-            new, notes = apply_hunks(text, change) if change.hunks else (text, [])
-            dest = ctx.resolve(change.new_path) if change.new_path else None
-            planned.append((target, text, new, style, notes, dest))
+            step["new"], notes = apply_hunks(step["new"], change)
+            step["notes"] += notes
+            if change.new_path:
+                dest = locate(change.new_path)
+                if dest != target:
+                    if os.path.exists(dest) or dest in plan:
+                        raise PatchError("cannot move %s: %s already exists." % (change.path, change.new_path))
+                    step["dest"] = dest
     except PatchError as exc:
         return Result.fail(str(exc) + " Nothing was changed.")
 
     preview = "\n".join(
-        ui.diff(old, new or "", ctx.rel(dest or target)) if new is not None
-        else ui.c("  delete %s" % ctx.rel(target), "bred")
-        for target, old, new, _s, _n, dest in planned)
-    names = ", ".join(sorted({ctx.rel(p[0]) for p in planned}))
-    if not ctx.permit("write", names, preview):
+        ui.c("  delete %s" % ctx.rel(t), "bred") if p["new"] is None
+        else ui.diff(p["old"] or "", p["new"], ctx.rel(p["dest"] or t)) for t, p in plan.items())
+    if not ctx.permit("write", ", ".join(ctx.rel(t) for t in plan), preview):
         return Result.fail("user declined the patch")
 
-    from .fileops import _trash
-    report, broke = [], False
-    for target, old, new, style, notes, dest in planned:
-        if ctx.checkpoint:
-            ctx.checkpoint.record(target, "patch")
-            if dest:
-                ctx.checkpoint.record(dest, "patch")
-        if new is None:
-            _trash(target)
-            report.append("deleted %s (in the trash)" % ctx.rel(target))
-            continue
-        out = dest or target
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-        _write_text(out, new, style or Style(newline=os.linesep))
-        if dest and dest != target:
-            os.remove(target)
-        ctx.read_files[out] = os.path.getmtime(out)
-        problem = repair.validate_syntax(out, new)
-        line = "%s %s%s" % ("created" if not old and not style else "patched", ctx.rel(out),
-                            " (%s)" % "; ".join(notes) if notes else "")
-        if problem:
-            broke = True
-            line += " -- BROKEN: " + problem
-        report.append(line)
+    report, broke, done = [], False, []
+    try:
+        for target, p in plan.items():
+            out = p["dest"] or target
+            if ctx.checkpoint:
+                for path in {target, out}:
+                    ctx.checkpoint.record(path, "patch")
+            if p["new"] is None:
+                _trash(target)
+                done.append((target, p))
+                report.append("deleted %s (in the trash)" % ctx.rel(target))
+                continue
+            os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+            done.append((target, p))
+            _write_text(out, p["new"], p["style"])
+            if out != target:
+                os.remove(target)
+            ctx.read_files[out] = os.path.getmtime(out)
+            problem = repair.validate_syntax(out, p["new"])
+            line = "%s %s%s" % ("created" if p["old"] is None else "patched", ctx.rel(out),
+                                " (%s)" % "; ".join(p["notes"]) if p["notes"] else "")
+            if problem:
+                broke = True
+                line += " -- BROKEN: " + problem
+            report.append(line)
+    except OSError as exc:
+        # A full disk or a locked file part-way: put back what was written.
+        for target, p in reversed(done):
+            for path in {target, p["dest"] or target}:
+                if path != target or p["old"] is None:
+                    if os.path.exists(path):
+                        os.remove(path)
+            if p["old"] is not None:
+                _write_text(target, p["old"], p["style"])
+        return Result.fail("could not write the patch: %s. The files were put back." % exc)
     return Result("\n".join(report), error=broke,
                   display=ui.c("  " + "; ".join(report)[:200], "bred" if broke else "grey"))
 
@@ -458,74 +488,149 @@ def _resolve_from(node, module_of_file):
     return ".".join([p for p in base if p] + ([node.module] if node.module else []))
 
 
-class _Spans:
-    """(line, col, end) of every token to rename in one file."""
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
-    def __init__(self, source, tree, name, local_names, module_aliases):
-        self.lines = source.splitlines(True)
-        self.name = name
+
+def _params(args):
+    found = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+    return found | {a.arg for a in (args.vararg, args.kwarg) if a}
+
+
+def _binds(body, name, is_symbol):
+    """Does this scope give `name` a meaning of its own? Nested functions and
+    comprehensions are other scopes; `is_symbol(import_node)` says an import
+    brings in the very thing being renamed, which is not a new meaning."""
+    stack, bound = list(body), False
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Global) and name in node.names:
+            return False
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound = bound or node.name == name
+            continue
+        if isinstance(node, (ast.Lambda,) + _COMPREHENSIONS):
+            continue
+        if isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load):
+            bound = True
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
+            bound = True
+        elif isinstance(node, (ast.Import, ast.ImportFrom)) and not is_symbol(node):
+            bound = bound or any((a.asname or a.name.split(".")[0]) == name for a in node.names)
+        stack.extend(ast.iter_child_nodes(node))
+    return bound
+
+
+class _Spans:
+    """(line, start, end) of every token to rename in one file.
+
+    `here` is whether the name means something else in the current scope,
+    `inner` whether it does for functions nested in it. They differ in one
+    place: a class body. A method or class attribute called `parse` is not
+    the module's `parse`, but code inside the methods still sees the module's.
+    """
+
+    def __init__(self, lines, tree, name, known, aliases, is_symbol):
+        self.lines, self.name, self.aliases = lines, name, aliases
+        self.is_symbol = is_symbol
         self.spans = set()
-        self._walk(tree.body, set(local_names), module_aliases, shadowed=False)
+        for node in tree.body:
+            self._visit(node, not known, not known, True)
 
     def _chars(self, lineno, col):
         """ast columns count UTF-8 bytes; a line with an accent or Hindi
         before the name would otherwise be cut in the wrong place."""
-        line = self.lines[lineno - 1] if 0 < lineno <= len(self.lines) else ""
-        return len(line.encode("utf-8")[:col].decode("utf-8", "replace"))
+        return len(self.lines[lineno - 1].encode("utf-8")[:col].decode("utf-8", "replace"))
 
-    def _add_bytes(self, lineno, start, end):
-        self.spans.add((lineno, self._chars(lineno, start), self._chars(lineno, end)))
+    def _add(self, lineno, start, end):
+        a, b = self._chars(lineno, start), self._chars(lineno, end)
+        if self.lines[lineno - 1][a:b] == self.name:
+            self.spans.add((lineno, a, b))
+            return True
+        return False
 
-    def _add_word(self, lineno, start_col, word):
-        line = self.lines[lineno - 1] if 0 < lineno <= len(self.lines) else ""
-        m = re.compile(r"\b%s\b" % re.escape(word)).search(line, self._chars(lineno, start_col))
+    def _add_word(self, lineno, col):
+        m = re.compile(r"\b%s\b" % re.escape(self.name)).search(
+            self.lines[lineno - 1], self._chars(lineno, col))
         if m:
             self.spans.add((lineno, m.start(), m.end()))
 
-    def _walk(self, body, names, aliases, shadowed):
-        for node in body:
-            self._visit(node, names, aliases, shadowed)
+    def _add_in_fstring(self, node):
+        """Before Python 3.12 the positions of names inside an f-string are
+        wrong, so they are found by their braces instead."""
+        for ln in range(node.lineno, node.end_lineno + 1):
+            line = self.lines[ln - 1]
+            for m in re.finditer(r"\b%s\b" % re.escape(self.name), line):
+                before = line[:m.start()]
+                if before.rfind("{") > before.rfind("}") and not before.endswith("."):
+                    self.spans.add((ln, m.start(), m.end()))
 
-    def _visit(self, node, names, aliases, shadowed):
+    def _all(self, nodes, here, inner):
+        for node in nodes:
+            if node is not None:
+                self._visit(node, here, inner)
+
+    def _visit(self, node, here, inner, module=False):
+        name = self.name
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node.name in names and not shadowed:
-                self._add_word(node.lineno, node.col_offset, node.name)
-            for d in node.decorator_list:
-                self._visit(d, names, aliases, shadowed)
-            if isinstance(node, ast.ClassDef):
-                for b in node.bases + [k.value for k in node.keywords]:
-                    self._visit(b, names, aliases, shadowed)
-                # Class bodies do not hide module names from methods.
-                self._walk(node.body, names, aliases, shadowed)
-                return
+            if node.name == name and module and not here:
+                # A decorated def starts at its own line, below the decorators.
+                self._add_word(node.lineno, node.col_offset)
+            self._all(node.decorator_list, here, inner)
+        if isinstance(node, ast.ClassDef):
+            self._all(node.bases + [k.value for k in node.keywords], here, inner)
+            self._all(node.body, inner or _binds(node.body, name, self.is_symbol), inner)
+        elif isinstance(node, _SCOPES):
             args = node.args
-            for default in args.defaults + [d for d in args.kw_defaults if d is not None]:
-                self._visit(default, names, aliases, shadowed)
-            params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
-            params |= {a.arg for a in (args.vararg, args.kwarg) if a}
-            assigned = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)
-                        and isinstance(n.ctx, ast.Store)}
-            declared_global = {g for n in ast.walk(node) if isinstance(n, ast.Global) for g in n.names}
-            hides = bool(names & (params | (assigned - declared_global)))
-            self._walk(node.body, names, aliases, shadowed or hides)
-            return
-        if isinstance(node, ast.Lambda):
-            params = {a.arg for a in node.args.args}
-            self._visit(node.body, names, aliases, shadowed or bool(names & params))
-            return
-        if isinstance(node, ast.Name):
-            if node.id in names and not shadowed:
-                self._add_bytes(node.lineno, node.col_offset, node.end_col_offset)
-            return
-        if isinstance(node, ast.Attribute):
-            dotted = _dotted(node.value)
-            if node.attr == self.name and dotted and dotted in aliases:
-                end = node.end_col_offset
-                self._add_bytes(node.end_lineno, end - len(self.name.encode("utf-8")), end)
-            self._visit(node.value, names, aliases, shadowed)
-            return
-        for child in ast.iter_child_nodes(node):
-            self._visit(child, names, aliases, shadowed)
+            every = args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]
+            self._all(args.defaults + args.kw_defaults + [a.annotation for a in every if a]
+                      + [getattr(node, "returns", None)], here, inner)
+            body = node.body if isinstance(node.body, list) else [node.body]
+            hidden = inner or name in _params(args) or _binds(body, name, self.is_symbol)
+            self._all(body, hidden, hidden)
+        elif isinstance(node, _COMPREHENSIONS):
+            targets = {n.id for g in node.generators for n in ast.walk(g.target)
+                       if isinstance(n, ast.Name)}
+            self._visit(node.generators[0].iter, here, inner)
+            hidden = inner or name in targets
+            for i, g in enumerate(node.generators):
+                self._all(([] if i == 0 else [g.iter]) + [g.target] + g.ifs, hidden, hidden)
+            self._all([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt],
+                      hidden, hidden)
+        elif isinstance(node, ast.JoinedStr):
+            before = set(self.spans)
+            uses = [n for n in ast.walk(node) if isinstance(n, ast.Name) and n.id == name]
+            for child in ast.iter_child_nodes(node):
+                self._visit(child, here, inner)
+            if uses and not here and self.spans == before:
+                self._add_in_fstring(node)
+        elif isinstance(node, ast.Global):
+            if name in node.names:
+                self._add_word(node.lineno, node.col_offset)
+        elif isinstance(node, ast.Name):
+            if node.id == name and not here:
+                self._add(node.lineno, node.col_offset, node.end_col_offset)
+        else:
+            if isinstance(node, ast.Attribute) and node.attr == name \
+                    and _dotted(node.value) in self.aliases:
+                self._add(node.end_lineno, node.end_col_offset - len(name), node.end_col_offset)
+            for child in ast.iter_child_nodes(node):
+                self._visit(child, here, inner, module and isinstance(node, (ast.If, ast.Try)))
+
+
+def _uses_identifier(tree, name):
+    """Is `name` already an identifier here (not counting attributes)?"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == name:
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+            return True
+        if isinstance(node, ast.arg) and node.arg == name:
+            return True
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                (a.asname or a.name) == name for a in node.names):
+            return True
+    return False
 
 
 def _import_name_span(lines, node, name):
@@ -564,14 +669,18 @@ def plan_rename(root, old, new, defining=None):
     import keyword
     if keyword.iskeyword(new):
         raise ValueError("%r is a Python keyword" % new)
-    sources, trees = {}, {}
+    sources, trees, unread = {}, {}, []
+    word = re.compile(r"\b%s\b" % re.escape(old))
     for path in _py_files(root):
+        text = ""
         try:
-            with open(path, encoding="utf-8") as fh:
-                sources[path] = fh.read()
-            trees[path] = ast.parse(sources[path], path)
-        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-            continue
+            with open(path, encoding="utf-8-sig") as fh:
+                text = fh.read()
+            trees[path] = ast.parse(text, path)
+            sources[path] = text
+        except (OSError, SyntaxError, ValueError):
+            if word.search(text):
+                unread.append(path)
     if defining:
         if defining not in trees or not _defines(trees[defining], old):
             raise ValueError("%s does not define %r at its top level" % (defining, old))
@@ -586,25 +695,29 @@ def plan_rename(root, old, new, defining=None):
                              % (old, ", ".join(os.path.relpath(h, root) for h in homes)))
     home = homes[0]
     home_module = _module_of(home, root)
-    clashes = [os.path.relpath(p, root) for p, t in trees.items()
-               if p == home and _defines(t, new)]
-    if clashes:
-        raise ValueError("%s already defines %r" % (clashes[0], new))
-
-    results, notes = {}, []
+    results = {}
+    notes = ["%s mentions %r but does not parse, so it was skipped"
+             % (os.path.relpath(p, root), old) for p in unread]
     for path, tree in trees.items():
         source = sources[path]
         mod = _module_of(path, root)
         local = {old} if path == home else set()
         aliases = set()
         import_spans = set()
-        src_lines = source.splitlines()
+        # Split on newlines only: splitlines() also breaks at form feeds, which
+        # the parser does not count as lines.
+        src_lines = source.split("\n")
+
+        def is_symbol(node, own=None):
+            return isinstance(node, ast.ImportFrom) and _resolve_from(node, own) == home_module
         own = (mod or "") + ".__init__" if path.endswith("__init__.py") else mod
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 origin = _resolve_from(node, own)
                 for alias in node.names:
-                    if origin == home_module and alias.name == old:
+                    if origin == home_module and alias.name == "*":
+                        local.add(old)
+                    elif origin == home_module and alias.name == old:
                         span = _import_name_span(src_lines, node, old)
                         if span:
                             import_spans.add(span)
@@ -618,7 +731,8 @@ def plan_rename(root, old, new, defining=None):
                         aliases.add(alias.asname or alias.name)
         if not local and not aliases and not import_spans:
             continue
-        spans = _Spans(source, tree, old, local, aliases).spans | import_spans
+        spans = _Spans(src_lines, tree, old, old in local, aliases,
+                       lambda n, own=own: is_symbol(n, own)).spans | import_spans
         # __all__ = ["old"] in the defining module, and in any module that
         # re-exports it (a package __init__ usually does).
         if path == home or old in local:
@@ -630,14 +744,16 @@ def plan_rename(root, old, new, defining=None):
                             spans.add((elt.lineno, elt.col_offset + 1, elt.end_col_offset - 1))
         if not spans:
             continue
-        lines = source.splitlines(True)
+        if _uses_identifier(tree, new):
+            raise ValueError("%s already uses the name %r; renaming would mix the two up"
+                             % (os.path.relpath(path, root), new))
         for ln, a, b in sorted(spans, reverse=True):
-            line = lines[ln - 1]
+            line = src_lines[ln - 1]
             if line[a:b] == old:
-                lines[ln - 1] = line[:a] + new + line[b:]
-        results[path] = "".join(lines)
+                src_lines[ln - 1] = line[:a] + new + line[b:]
+        results[path] = "\n".join(src_lines)
     # Mentions in strings and comments are not renamed; say where they are.
-    pattern = re.compile(r"\b%s\b" % re.escape(old))
+    pattern = word
     for path, text in results.items():
         for i, line in enumerate(text.splitlines(), 1):
             if pattern.search(line):
@@ -678,7 +794,7 @@ def rename(ctx, old, new, path=None):
         return Result.fail("found nothing to rename")
     originals = {}
     for p in changed:
-        with open(p, encoding="utf-8") as fh:
+        with open(p, encoding="utf-8-sig") as fh:
             originals[p] = fh.read()
     preview = "\n".join(ui.diff(originals[p], changed[p], ctx.rel(p)) for p in sorted(changed))
     if not ctx.permit("write", ", ".join(ctx.rel(p) for p in sorted(changed)), preview):
@@ -726,11 +842,15 @@ def impact(ctx, paths=None):
         paths = [paths]
     if not paths:
         from .gittool import _git
-        out, err = _git(ctx, ["status", "--porcelain=v1", "--untracked-files=normal"])
+        # `status` names files from the repository root, which is wrong when
+        # the workspace is a folder inside it; these two take --relative.
+        new, err = _git(ctx, ["ls-files", "--others", "--exclude-standard"])
         if err:
             return Result.fail("give paths (%s)" % err)
-        paths = [l[3:].split(" -> ")[-1].strip('"') for l in out.splitlines() if l.strip()]
-        paths = [p for p in paths if p.endswith(".py")]
+        edited, err = _git(ctx, ["diff", "--name-only", "--relative", "HEAD"])
+        if err:                                   # no commit yet
+            edited, _err = _git(ctx, ["ls-files"])
+        paths = sorted({p for p in (new + (edited or "")).splitlines() if p.endswith(".py")})
         if not paths:
             return Result("No changed Python files, so no tests are affected.")
     graph = impact_mod.Graph(ctx.root).scan()
