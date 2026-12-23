@@ -2189,6 +2189,11 @@ def setup(cfg):
                 # A "no key" answer given for the previous provider says
                 # nothing about this one.
                 probe.pop("api_key_required", None)
+                # Nor do its key and model. Offered as defaults, one Enter
+                # sent one company's key to another, and asked the new
+                # provider for a model only the old one has.
+                cfg.api_key = ""
+                cfg.model = ""
             likely = config.needs_key(probe)
             if _ask_yes_no("does this endpoint need an API key?", likely):
                 shown = (cfg.api_key[:6] + "...") if cfg.api_key else ""

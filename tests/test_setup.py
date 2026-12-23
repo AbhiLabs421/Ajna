@@ -204,6 +204,24 @@ class KeyQuestionTest(unittest.TestCase):
         self.assertIn("[Y/n]", question)
 
 
+class SwitchingProviderTest(unittest.TestCase):
+    def test_the_old_key_and_model_are_not_carried_over(self):
+        cfg = fresh()
+        cfg.provider, cfg.model, cfg.api_key = "openai", "chatgpt-web", "sk-old-secret"
+        with Quiet(), Answers(["groq", "", "y", "", ""]) as typed:
+            cli.setup(cfg)
+        self.assertEqual(cfg.model, config.PROVIDERS["groq"]["default_model"])
+        self.assertEqual(cfg.api_key, "")
+        self.assertFalse(typed.asked("sk-old"))
+
+    def test_keeping_the_provider_keeps_them(self):
+        cfg = fresh()
+        cfg.provider, cfg.model, cfg.api_key = "openai", "my-model", "sk-old-secret"
+        with Quiet(), Answers(["openai", "", "y", "", ""]):
+            cli.setup(cfg)
+        self.assertEqual((cfg.model, cfg.api_key), ("my-model", "sk-old-secret"))
+
+
 class SharedProxyTest(unittest.TestCase):
     """The case the old flow could not do at all."""
 
