@@ -2,7 +2,9 @@
 
 import os
 
-from . import SKIP_DIRS, Result, register
+from . import (SKIP_DIRS, Result, exists as pathexists,
+               isdir as pathisdir, long_safe, mtime as pathmtime,
+               open_file, register, size as pathsize)
 from .. import repair, ui
 
 MAX_READ_BYTES = 2 * 1024 * 1024
@@ -29,7 +31,7 @@ def _read_text(path):
     unchanged. Skipping this normalisation is how editors corrupt CRLF files.
     """
     try:
-        size = os.path.getsize(path)
+        size = pathsize(path)
     except OSError as exc:
         return None, Style(), str(exc)
     if size > MAX_READ_BYTES:
@@ -37,7 +39,7 @@ def _read_text(path):
             "file is %.1f MB, too large to read in full (use grep, or offset/limit)"
             % (size / 1e6))
     try:
-        with open(path, "rb") as fh:
+        with open(long_safe(path), "rb") as fh:
             blob = fh.read()
     except OSError as exc:
         return None, Style(), str(exc)
@@ -66,7 +68,7 @@ def _write_text(path, text, style):
     data = text.replace("\n", style.newline).encode("utf-8")
     if style.bom:
         data = BOM.encode("utf-8") + data
-    with open(path, "wb") as fh:
+    with open(long_safe(path), "wb") as fh:
         fh.write(data)
 
 
@@ -84,21 +86,40 @@ def _write_text(path, text, style):
         "limit": {"type": "integer", "description": "Maximum number of lines to return (default 2000)."},
     },
     required=["path"],
-    summary=lambda a: "read %s" % a.get("path", "?"),
+    summary=lambda a: "read %s%s" % (
+        a.get("path", "?"),
+        " lines %s-%s" % (a.get("offset") or 1,
+                          (a.get("offset") or 1) + int(a["limit"]) - 1)
+        if a.get("limit") else ""),
 )
 def read(ctx, path, offset=None, limit=None):
     target = ctx.resolve(path)
-    if os.path.isdir(target):
+    if pathisdir(target):
         return Result.fail("%s is a directory, use ls" % ctx.rel(target))
-    if not os.path.exists(target):
+    if not pathexists(target):
         return Result.fail("%s does not exist" % ctx.rel(target))
+
+    # A notebook read as raw JSON is arrays of escaped strings, which the model
+    # then tries to edit by hand. Send it through the cell-aware reader.
+    from .notebooks import is_notebook, notebook as notebook_tool
+    if is_notebook(target):
+        return notebook_tool(ctx, path=path, action="read")
+
+    # A file over the whole-file cap is still readable a window at a time.
+    # Refusing outright made every large log and every generated file
+    # invisible to the agent, including with an explicit offset and limit.
+    try:
+        if pathsize(target) > MAX_READ_BYTES:
+            return _read_window(ctx, target, offset, limit)
+    except OSError:
+        pass
 
     text, _style, error = _read_text(target)
     if error:
         return Result.fail("cannot read %s: %s" % (ctx.rel(target), error))
 
     try:
-        ctx.read_files[target] = os.path.getmtime(target)
+        ctx.read_files[target] = pathmtime(target)
     except OSError:
         pass
 
@@ -130,6 +151,61 @@ def read(ctx, path, offset=None, limit=None):
     )
 
 
+def _read_window(ctx, target, offset, limit):
+    """Stream a window of lines out of a file too large to hold in memory.
+
+    Nothing is loaded but the requested lines, so the size of the file stops
+    mattering. Editing it is still refused — a whole-file rewrite of something
+    this size is not what anyone means — but reading it is exactly what an
+    agent needs when a build writes a 40 MB log.
+    """
+    start = max(0, (offset or 1) - 1)
+    count = max(1, min(int(limit or 1000), 5000))
+    window, total, truncated = [], 0, False
+
+    try:
+        with open_file(target, "rb") as fh:
+            head = fh.read(8192)
+            if b"\x00" in head:
+                return Result.fail("%s is a binary file" % ctx.rel(target))
+            fh.seek(0)
+            for number, raw in enumerate(fh):
+                total = number + 1
+                if number < start:
+                    continue
+                if len(window) >= count:
+                    # Keep counting lines so the caller learns the real length,
+                    # but stop building the payload.
+                    if total > start + count + 2_000_000:
+                        truncated = True
+                        break
+                    continue
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if len(line) > MAX_LINE:
+                    line = line[:MAX_LINE] + " … (truncated)"
+                window.append("%6d\t%s" % (number + 1, line))
+    except OSError as exc:
+        return Result.fail("cannot read %s: %s" % (ctx.rel(target), exc))
+
+    if not window:
+        return Result.fail(
+            "%s has %d lines; offset %d is past the end"
+            % (ctx.rel(target), total, start + 1))
+
+    size_mb = pathsize(target) / 1e6
+    tail = "\n\n(%s is %.1f MB, %s%d lines. Showing %d-%d. Use offset to move, "
+    tail += "or grep to search it instead of reading it.)"
+    note = tail % (ctx.rel(target), size_mb, "over " if truncated else "",
+                   total, start + 1, start + len(window))
+
+    return Result(
+        "\n".join(window) + note,
+        display=ui.c("  %d of %d lines (%.1f MB file)"
+                     % (len(window), total, size_mb), "grey"),
+        meta={"lines": total, "large": True},
+    )
+
+
 # --- write ------------------------------------------------------------------
 
 @register(
@@ -150,17 +226,29 @@ def read(ctx, path, offset=None, limit=None):
 )
 def write(ctx, path, content):
     target = ctx.resolve(path)
-    exists = os.path.exists(target)
+    exists = pathexists(target)
 
     old = ""
     style = Style(newline=os.linesep)
     if exists:
-        if os.path.isdir(target):
+        if pathisdir(target):
             return Result.fail("%s is a directory" % ctx.rel(target))
         if target not in ctx.read_files:
             return Result.fail(
                 "%s already exists and has not been read in this session. "
                 "Read it first so the rewrite is deliberate." % ctx.rel(target))
+        # `edit` has always checked this; `write` did not, so a second session
+        # — or the user in their editor — could have the whole file replaced
+        # underneath them with no warning at all.
+        try:
+            if pathmtime(target) > ctx.read_files[target] + 0.001:
+                ctx.read_files[target] = pathmtime(target)
+                return Result.fail(
+                    "%s changed on disk since it was read — another session or "
+                    "the user edited it. Read it again and redo the change on "
+                    "top of theirs." % ctx.rel(target))
+        except OSError:
+            pass
         old, style, error = _read_text(target)
         if error:
             old, style = "", Style(newline=os.linesep)
@@ -175,7 +263,7 @@ def write(ctx, path, content):
         return Result.fail("user declined the write to %s" % ctx.rel(target))
 
     parent = os.path.dirname(target)
-    if parent and not os.path.isdir(parent):
+    if parent and not pathisdir(parent):
         try:
             os.makedirs(parent, exist_ok=True)
         except OSError as exc:
@@ -189,7 +277,7 @@ def write(ctx, path, content):
     except OSError as exc:
         return Result.fail("cannot write %s: %s" % (ctx.rel(target), exc))
 
-    ctx.read_files[target] = os.path.getmtime(target)
+    ctx.read_files[target] = pathmtime(target)
     n = content.count("\n") + 1
     verb = "Updated" if exists else "Created"
     notes, broke = _warnings(ctx, target, old, content, exists)
@@ -216,22 +304,36 @@ def _already_shown(ctx, preview, summary):
 def _warnings(ctx, path, old, new, existed):
     """Problems worth telling the model about immediately after a write.
 
-    Returns (text, broke_syntax). The second value matters: a note appended to
-    a successful result is read as "done, with a remark", and a small model
+    Returns (text, failed). The second value matters: a note appended to a
+    successful result is read as "done, with a remark", and a small model
     ships the file anyway. Reported as a failure, the same sentence gets acted
-    on. So the caller turns a newly-introduced syntax error into an error
-    result -- while leaving an edit that merely fails to finish repairing an
-    already-broken file as a success, since that is normal progress.
+    on.
+
+    Two things count as the write having failed at its own job: leaving the
+    file unparseable, and writing a test that cannot fail. An edit that merely
+    does not finish repairing an already-broken file is not a failure -- that
+    is normal progress.
     """
     notes = []
-    broke_syntax = False
+    failed = False
+
+    # A test that cannot fail is not evidence. The file runs and passes, so
+    # nothing downstream will ever question it — which is exactly why it has
+    # to be questioned here.
+    from .. import testcheck
+    if testcheck.is_test_file(path):
+        vacuous = testcheck.check_source(new, path)
+        if vacuous:
+            failed = True     # same prominence: this file failed its job
+            notes.append(testcheck.report(vacuous, path))
+
     bad = repair.validate_syntax(path, new)
     if bad:
         was_broken = existed and repair.validate_syntax(path, old) is not None
         if was_broken:
             notes.append("NOTE: the file still has a %s" % bad)
         else:
-            broke_syntax = True
+            failed = True
             notes.append(
                 "This change left the file unparseable: %s\n"
                 "Nothing else will work until it is fixed. Read the file "
@@ -254,7 +356,7 @@ def _warnings(ctx, path, old, new, existed):
                     "call sites too, or the project is now broken."
                     % ("names are" if len(dangling) > 1 else "a name is",
                        "; ".join(dangling[:6])))
-    return ("\n" + "\n".join(notes)) if notes else "", broke_syntax
+    return ("\n" + "\n".join(notes)) if notes else "", failed
 
 
 def _dangling_references(ctx, changed_path, names, cap=1500):
@@ -282,9 +384,9 @@ def _dangling_references(ctx, changed_path, names, cap=1500):
             continue
         scanned += 1
         try:
-            if os.path.getsize(filepath) > 1024 * 1024:
+            if pathsize(filepath) > 1024 * 1024:
                 continue
-            with open(filepath, "rb") as fh:
+            with open_file(filepath, "rb") as fh:
                 blob = fh.read()
         except OSError:
             continue
@@ -339,8 +441,15 @@ def _new_file_preview(content):
 )
 def edit(ctx, path, old, new, replace_all=False):
     target = ctx.resolve(path)
-    if not os.path.exists(target):
+    if not pathexists(target):
         return Result.fail("%s does not exist" % ctx.rel(target))
+
+    from .notebooks import is_notebook
+    if is_notebook(target):
+        return Result.fail(
+            "%s is a Jupyter notebook. Editing its JSON by hand corrupts it — "
+            "use the `notebook` tool, which addresses cells by number."
+            % ctx.rel(target))
     if old == new:
         return Result.fail("old and new are identical, nothing to do")
 
@@ -354,8 +463,8 @@ def edit(ctx, path, old, new, replace_all=False):
 
     if target in ctx.read_files:
         try:
-            if os.path.getmtime(target) > ctx.read_files[target] + 0.001:
-                ctx.read_files[target] = os.path.getmtime(target)
+            if pathmtime(target) > ctx.read_files[target] + 0.001:
+                ctx.read_files[target] = pathmtime(target)
                 return Result.fail(
                     "%s changed on disk since it was read. Read it again before "
                     "editing." % ctx.rel(target))
@@ -388,7 +497,7 @@ def edit(ctx, path, old, new, replace_all=False):
     except OSError as exc:
         return Result.fail("cannot write %s: %s" % (ctx.rel(target), exc))
 
-    ctx.read_files[target] = os.path.getmtime(target)
+    ctx.read_files[target] = pathmtime(target)
     notes, broke = _warnings(ctx, target, text, updated, True)
     return Result(
         "Edited %s (%d replacement%s)%s"
@@ -423,14 +532,17 @@ def _near_miss(text, old):
         "path": {"type": "string", "description": "Directory to list (default: workspace root)."},
         "depth": {"type": "integer", "description": "How many levels to descend (default 2, max 6)."},
     },
-    summary=lambda a: "ls %s" % (a.get("path") or "."),
+    summary=lambda a: "ls %s%s" % (
+        a.get("path") or ".",
+        "" if not a.get("depth") or int(a["depth"]) == 2
+        else " depth=%s" % a["depth"]),
 )
 def ls(ctx, path=None, depth=2):
     root = ctx.resolve(path)
-    if not os.path.exists(root):
+    if not pathexists(root):
         return Result.fail("%s does not exist" % ctx.rel(root))
-    if not os.path.isdir(root):
-        return Result("%s (file, %d bytes)" % (ctx.rel(root), os.path.getsize(root)))
+    if not pathisdir(root):
+        return Result("%s (file, %d bytes)" % (ctx.rel(root), pathsize(root)))
 
     depth = max(1, min(int(depth or 2), 6))
     lines, count = [], 0

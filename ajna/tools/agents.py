@@ -14,7 +14,7 @@ from .. import ui
 
 ROLES = {
     "explore": {
-        "tools": ("read", "ls", "glob", "grep", "fetch"),
+        "tools": ("read", "ls", "glob", "grep", "fetch", "websearch", "docs"),
         "label": "explore",
         "system": """\
 You are a research sub-agent. You are given one question about a codebase and

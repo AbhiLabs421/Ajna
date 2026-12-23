@@ -46,6 +46,15 @@ TOOL_ALIASES = {
     "web_fetch": "fetch", "fetch_url": "fetch", "http_get": "fetch",
     "browse": "fetch", "curl": "fetch", "read_url": "fetch",
 
+    "documentation": "docs", "api_docs": "docs", "lookup": "docs",
+    "signature": "docs", "help": "docs", "man": "docs",
+    "symbol_search": "docs", "find_symbol": "docs",
+
+    "web_search": "websearch", "search_web": "websearch",
+    "google": "websearch", "bing": "websearch", "google_search": "websearch",
+    "internet_search": "websearch", "web": "websearch",
+    "brave_search": "websearch", "tavily_search": "websearch",
+
     "task": "agent", "subagent": "agent", "spawn_agent": "agent",
     "delegate": "agent",
 }

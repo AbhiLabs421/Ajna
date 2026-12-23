@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ajna-cli"
-version = "0.1.1"
-description = "A fast, zero-dependency terminal coding agent in pure Python"
+version = "0.2.0"
+description = "A fast, zero-dependency terminal coding agent in pure Python that checks its own work"
 readme = "README.md"
 requires-python = ">=3.8"
 license = "MIT"
@@ -35,4 +35,4 @@ Issues = "https://github.com/AbhiLabs421/Ajna/issues"
 ajna = "ajna.cli:main"
 
 [tool.setuptools]
-packages = ["ajna", "ajna.tools"]
+packages = ["ajna", "ajna.tools", "ajna.imaging"]

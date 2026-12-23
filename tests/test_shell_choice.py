@@ -45,16 +45,20 @@ class ResolveTest(unittest.TestCase):
 
 
 class ArgvTest(unittest.TestCase):
-    def test_cmd_uses_cmd_flags(self):
-        argv, kind = shell._shell_command("echo hi", "cmd")
-        if argv is None:
+    def test_cmd_gets_a_raw_command_line_not_an_argv_list(self):
+        """cmd.exe cannot parse the \\" escaping subprocess applies to a list.
+
+        Given ["cmd.exe", "/d", "/s", "/c", 'python -c "print(6*7)"'],
+        subprocess builds `cmd.exe /d /s /c "python -c \\"print(6*7)\\""`.
+        cmd exits 0 and prints nothing, so the agent reads a silent success.
+        """
+        line, kind = shell._shell_command("echo hi", "cmd")
+        if line is None:
             self.skipTest("cmd.exe not present")
         self.assertEqual(kind, "cmd")
-        # cmd is run from one verbatim string (not a list), so Python's
-        # list2cmdline cannot mangle the command's own quotes.
-        self.assertIsInstance(argv, str)
-        self.assertIn("/c", argv)
-        self.assertTrue(argv.endswith("echo hi"))
+        self.assertIsInstance(line, str)
+        self.assertIn("/c", line)
+        self.assertTrue(line.endswith('"echo hi"'), line)
 
     def test_bash_uses_bash_flags(self):
         argv, kind = shell._shell_command("echo hi", "bash")
@@ -97,6 +101,28 @@ class OnlyChosenShellRunsTest(unittest.TestCase):
         result = self._run("powershell", "Write-Output (6*7)")
         self.assertFalse(result.error, result.content)
         self.assertIn("42", result.content)
+
+    def test_quoted_arguments_survive_every_shell(self):
+        """The regression that started this: a command with inner quotes.
+
+        Under cmd this silently produced exit 0 and no output at all, which
+        an agent reads as "ran fine, printed nothing" and moves on.
+        """
+        for kind in ("cmd", "powershell", "bash"):
+            if kind not in shell.available():
+                continue
+            result = shell.shell(ctx_with_shell(kind), 'python -c "print(6*7)"')
+            self.assertFalse(result.error, "%s: %s" % (kind, result.content))
+            self.assertIn("42", result.content, "%s lost the output" % kind)
+
+    def test_json_output_survives_quoting(self):
+        for kind in ("cmd", "powershell", "bash"):
+            if kind not in shell.available():
+                continue
+            result = shell.shell(
+                ctx_with_shell(kind),
+                'python -c "import json;print(json.dumps({\'a\': 1}))"')
+            self.assertIn('"a"', result.content, "%s mangled it" % kind)
 
     def test_missing_shell_is_a_clear_message(self):
         ctx = ctx_with_shell("zsh")

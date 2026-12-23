@@ -140,6 +140,18 @@ def warn(msg):
     out(c("! ", "byellow") + str(msg))
 
 
+def note(msg):
+    """A remark for the human that must not land in `-p` output.
+
+    `warn` writes to stdout, which is the answer itself when ajna is run as
+    `ajna -p "..." > out.txt`. Anything ajna says on its own initiative —
+    reclaiming a server an earlier session left running, say — belongs on
+    stderr, where it reaches a person and not the file.
+    """
+    _write(sys.stderr, c("! ", "byellow") + str(msg) + "\n")
+    sys.stderr.flush()
+
+
 def info(msg):
     out(c("· ", "grey") + c(str(msg), "grey"))
 
@@ -224,6 +236,53 @@ def render_line(line):
     return _inline(line)
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def visible_length(text):
+    """Length as the terminal sees it: escape sequences take no columns."""
+    return len(ANSI.sub("", text))
+
+
+def wrap_ansi(text, columns):
+    """Break a styled line at spaces, keeping the active colour across breaks.
+
+    Wrapping has to happen after styling, because that is what actually
+    reaches the terminal -- but escape sequences occupy no columns, so a
+    plain `textwrap` counts them and breaks far too early. And a break in the
+    middle of a colour run has to re-open that colour on the next row, or the
+    rest of the paragraph loses its styling.
+
+    Without this the renderer emitted whole paragraphs as single lines and
+    left the wrapping to the terminal, which breaks words wherever the edge
+    falls: "bataiyen" arriving as "batayei" and then "n." on the next row.
+    """
+    if columns < 8 or visible_length(text) <= columns:
+        return [text]
+
+    lines = []
+    current = ""
+    used = 0
+    style = ""
+    for piece in re.split(r"(\s+)", text):
+        if not piece:
+            continue
+        length = visible_length(piece)
+        if used + length > columns and current.strip():
+            lines.append(current.rstrip())
+            current = style
+            used = 0
+            if not piece.strip():
+                continue
+        current += piece
+        used += length
+        for code in ANSI.findall(piece):
+            style = "" if code in ("[0m", "[m") else code
+    if current.strip():
+        lines.append(current.rstrip())
+    return lines or [text]
+
+
 class StreamRenderer:
     """Buffers streamed tokens and emits styled, complete lines.
 
@@ -271,9 +330,13 @@ class StreamRenderer:
             out(c("  " + (lang or "code"), "grey") if self.in_code else c("  ─", "grey"))
             return
         if self.in_code:
+            # Code is never wrapped. Breaking a line of code to fit the
+            # window changes what it says.
             out(c("  " + line, "bgreen"))
         else:
-            out(render_line(line))
+            rendered = render_line(line)
+            for part in wrap_ansi(rendered, max(20, width() - 1)):
+                out(part)
 
     def close(self):
         if self.buf:

@@ -72,6 +72,14 @@ DEFAULTS = {
     "mcp_servers": {},       # name -> {command, args, env, cwd, disabled}
     "checkpoints": True,     # snapshot files before changing them, for /undo
     "shell": "",             # "" = ask once, then powershell | cmd | bash | sh | auto
+    "search_provider": "",   # brave | tavily | serper | google | searxng | wikipedia
+    "search_api_key": "",    # or set the provider's own env var
+    "search_cx": "",         # google custom search engine id
+    "searxng_url": "",       # self-hosted SearXNG, no key needed
+    "hooks": {},             # after_edit / after_turn commands
+    "api_key_required": None,  # None = decide from the endpoint; False = never ask
+    "require_proof": False,  # a fix must be demonstrated with `prove` before it is claimed
+    "language": "",          # hinglish | hindi | english | auto | free text
 }
 
 
@@ -105,9 +113,34 @@ class Config(dict):
             pass  # best effort; Windows ACLs differ
 
 
+def bundled():
+    """Settings baked in when this copy was built for someone.
+
+    `package.py --proxy ...` writes `ajna/_bundled.py` into the artefact, so
+    a colleague can be handed one .exe and run it with nothing to configure:
+    it already knows which machine is lending it a model.
+
+    It sits *below* the user's own config on purpose. Whoever receives the
+    build must be able to point it somewhere else without rebuilding, and a
+    baked-in value that cannot be overridden is not a default, it is a
+    restriction.
+    """
+    try:
+        from . import _bundled
+    except ImportError:
+        return {}
+    values = getattr(_bundled, "DEFAULTS", None)
+    return dict(values) if isinstance(values, dict) else {}
+
+
 def load(overrides=None):
-    """Resolve configuration. Precedence: CLI > env > config file > preset."""
+    """Resolve configuration.
+
+    Precedence: CLI > env > the user's config file > anything baked into this
+    build > the provider preset.
+    """
     cfg = Config(DEFAULTS)
+    cfg.update(bundled())
 
     if os.path.exists(CONFIG_PATH):
         try:
@@ -133,6 +166,52 @@ def load(overrides=None):
         cfg["api_key"] = os.environ.get(preset["key_env"], "")
     cfg["base_url"] = cfg["base_url"].rstrip("/")
     return cfg
+
+
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]",
+               "host.docker.internal")
+
+
+def needs_key(cfg):
+    """Whether this endpoint actually requires an API key.
+
+    Demanding one unconditionally was wrong twice over. `ollama-local` never
+    wanted a key, and neither does an OpenAI-compatible server the user runs
+    themselves — LM Studio, vLLM, llama.cpp, Ollama's own OpenAI endpoint, a
+    company's internal gateway. Being asked for a credential that does not
+    exist, on every start, with no way to say "there isn't one", is a bug.
+
+    So: an explicit `api_key_required: false` settles it, a local or private
+    address never needs one, and a base_url the user set themselves is
+    presumed to be theirs.
+    """
+    if cfg.get("api_key"):
+        return False
+    if cfg.get("api_key_required") is False:
+        return False
+
+    base = (cfg.get("base_url") or "").strip().lower()
+    host = base.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
+    if host in LOCAL_HOSTS or host.endswith(".local"):
+        return False
+    if _is_private(host):
+        return False
+
+    preset = PROVIDERS.get(cfg.get("provider"), {})
+    if base and base != (preset.get("base_url") or "").lower():
+        # A base_url the user supplied is their own server; warn, do not block.
+        return False
+    return True
+
+
+def _is_private(host):
+    """A LAN address — someone's own machine on their own network."""
+    parts = host.split(".")
+    if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        return False
+    a, b = int(parts[0]), int(parts[1])
+    return (a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+            or a == 127)
 
 
 def _coerce(template, raw):

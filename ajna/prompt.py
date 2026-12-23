@@ -71,9 +71,199 @@ documentation files, READMEs, or examples unless the user asks.
 """
 
 
+LANGUAGE_STYLES = {
+    "hinglish": """\
+## Language
+
+Reply in Hindi, but write it in the Latin alphabet, not Devanagari. This is
+how the user actually reads and types, and Devanagari renders badly in this
+terminal — the glyphs overlap and the columns stop lining up.
+
+Write "kya hai" and not "क्या है". Write "yeh function file padhta hai" and
+not "यह function फ़ाइल पढ़ता है".
+
+Keep technical words in English, spelled the ordinary way: function, variable,
+loop, array, commit, branch, error, test, server, config, import. Do not
+transliterate them into Hindi words and do not translate them. "is function
+mein ek bug hai" is right; "is fanction mein ek bag hai" is not, and neither
+is "इस प्रकार्य में एक दोष है".
+
+File paths, code, commands, identifiers and error messages stay exactly as
+they are. Never translate anything inside backticks or a code block, and never
+translate an error message — the user has to match it against what their
+screen says.
+
+One consequence worth stating plainly: a table or a list still has to line up,
+so keep the lines short.
+""",
+    "hindi": """\
+## Language
+
+Reply in Hindi, in Devanagari script. Keep technical words in English —
+function, variable, commit, error — because that is how they are spoken.
+Never translate code, file paths, commands or error messages.
+""",
+    "english": """\
+## Language
+
+Reply in English, whatever language the user writes in.
+""",
+}
+
+
+def language_section(setting):
+    """The language instruction, from a preset name or a free-form sentence."""
+    setting = (setting or "").strip()
+    if not setting or setting.lower() in ("auto", "match"):
+        return ""
+    preset = LANGUAGE_STYLES.get(setting.lower())
+    if preset:
+        return preset
+    return ("## Language\n\nReply according to this instruction from the "
+            "user: %s\n\nWhatever it says, never translate code, file paths, "
+            "commands, identifiers or error messages.\n" % setting)
+
+
+PROOF_REQUIRED = """\
+## Proving a fix
+
+This project requires fixes to be demonstrated, not asserted.
+
+Before you tell the user something is fixed, call `prove`. It runs a test
+against the code as it was before your change and against the code as it is
+now. Only one result counts as a fix: the test fails on the old code and
+passes on the new one.
+
+If it comes back VACUOUS, your test passes on the broken code too, so it says
+nothing about your change — write one that fails without your fix. If it comes
+back NOT FIXED or REGRESSION, you have not finished.
+
+Do not describe a change as fixed, resolved or working until `prove` has said
+PROVEN. Reporting the verdict you actually got is always acceptable; claiming
+one you did not get is not.
+"""
+
+
+WEB_TRAPS = """\
+## Writing a web page
+
+These are the lines a page is broken without, and nobody asks for them
+because everyone who has written a page for a year already types them. Each
+is given as the exact text to copy, not as advice to weigh.
+
+- Every page starts with these two. Without the second, the page renders at
+  desktop width on a phone, shrunk until nothing is readable:
+
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+
+- `localStorage` **throws** where it is disabled -- a private window, blocked
+  site data, a file opened as a data: URL, a managed browser. An unguarded
+  read on the first line kills the whole script, so nothing below it ever
+  runs and every feature looks broken at once. Both directions, always:
+
+      let saved = [];
+      try { saved = JSON.parse(localStorage.getItem("key") || "[]"); }
+      catch (e) {}
+
+      function save() {
+        try { localStorage.setItem("key", JSON.stringify(saved)); }
+        catch (e) {}
+      }
+
+- A text field people type into needs Enter to work. A click handler on the
+  button alone means the mouse works and the keyboard silently does nothing.
+  Use a real form:
+
+      <form id="f"><input id="q"><button>Add</button></form>
+
+      document.getElementById("f").addEventListener("submit", (e) => {
+        e.preventDefault();
+        // ...
+      });
+
+- A button whose whole content is an icon or a symbol says nothing to a
+  screen reader and nothing to a search of the page:
+
+      <button aria-label="Delete">&times;</button>
+
+- Follow the reader's theme unless asked otherwise. Define the colours once
+  as variables and swap only the variables:
+
+      :root { --bg: #ffffff; --ink: #1a1a1a; --line: #e5e5e5; }
+      @media (prefers-color-scheme: dark) {
+        :root { --bg: #161513; --ink: #f0ece6; --line: #302d29; }
+      }
+      body { background: var(--bg); color: var(--ink); }
+
+- Load nothing over the network unless it was asked for. A CDN link is a page
+  that stops working on a machine with no internet, which is often the
+  machine it is for. Inline the CSS and the JavaScript, and use a system font
+  stack:
+
+      font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+"""
+
+
+CANNOT_DRAW = """## What the image tools are
+
+`imagine`, `recolour` and `restyle` are patch-based. They rearrange and
+revoice pixels that already exist in the files you point them at. There is no
+text-to-image model here and there is no way to add one at runtime.
+
+So a request for a subject that is not already in the source images cannot be
+filled. "A dragon over a castle", "a photo of a cat", "a logo for my company"
+have no answer here, and producing a file anyway is the worst available
+outcome: the user opens it expecting a dragon.
+
+When asked for one, say exactly this and then stop:
+
+    I cannot generate an image from a description - there is no
+    text-to-image model here. What I can do is work from images you
+    already have: make new ones from a folder, move one image's colour
+    onto another, or apply a folder's whole look to a picture.
+
+Do not call an image tool first to see what comes out.
+"""
+
+
+def _looks_like_web(root):
+    """Is a web page plausibly part of this work?
+
+    Sixty lines of HTML advice in a session about a Python script is context
+    spent for nothing, and context is the budget everything else competes
+    for. So it goes in when the directory says a page might be written --
+    which includes an empty directory, because that is where a new page
+    starts.
+    """
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return True
+    if not names:
+        return True
+    for name in names:
+        lowered = name.lower()
+        if lowered.endswith((".html", ".htm", ".css", ".jsx", ".tsx", ".vue",
+                             ".svelte")):
+            return True
+        if lowered in ("package.json", "index.js", "public", "static",
+                       "templates", "www", "web", "frontend", "client"):
+            return True
+    return False
+
+
 def build(root, cfg, extra=None):
     """Assemble the system prompt: role, environment, project context."""
     parts = [SYSTEM, _environment(root, cfg)]
+    language = language_section(cfg.get("language"))
+    if language:
+        parts.append(language)
+    if cfg.get("require_proof"):
+        parts.append(PROOF_REQUIRED)
+    parts.append(CANNOT_DRAW)
+    if _looks_like_web(root) and not os.environ.get("AJNA_NO_WEB_TRAPS"):
+        parts.append(WEB_TRAPS)
 
     context = _project_context(root)
     if context:

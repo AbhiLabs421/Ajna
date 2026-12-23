@@ -8,7 +8,10 @@ import fnmatch
 import os
 import re
 
-from . import SKIP_DIRS, Result, register
+from . import (SKIP_DIRS, Result, exists as pathexists,
+               isdir as pathisdir, isfile as pathisfile, long_safe,
+               mtime as pathmtime, open_file, register, short_form,
+               size as pathsize)
 from .. import ui
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -17,8 +20,13 @@ WORKERS = 8
 
 
 def _walk(root, follow_links=False):
-    """Yield file paths under root, pruning noisy directories."""
-    stack = [root]
+    """Yield file paths under root, pruning noisy directories.
+
+    Descends through the extended-length form on Windows, because scandir
+    silently declines to enter a directory past 260 characters — and a search
+    that skips files without saying so is worse than one that fails.
+    """
+    stack = [long_safe(root, force=True)]
     while stack:
         current = stack.pop()
         try:
@@ -35,12 +43,16 @@ def _walk(root, follow_links=False):
                     continue
                 stack.append(entry.path)
             else:
-                yield entry.path
+                yield short_form(entry.path)
 
 
 def _match_glob(path, root, pattern):
     """Match a path against a glob, honouring ** and bare-name patterns."""
-    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    try:
+        rel = os.path.relpath(short_form(path), short_form(root))
+    except ValueError:
+        rel = os.path.basename(path)
+    rel = rel.replace(os.sep, "/")
     if fnmatch.fnmatch(rel, pattern):
         return True
     # "**/*.py" should also match top-level "main.py"
@@ -65,11 +77,13 @@ def _match_glob(path, root, pattern):
         "limit": {"type": "integer", "description": "Max results (default 200)."},
     },
     required=["pattern"],
-    summary=lambda a: "glob %s" % a.get("pattern", "?"),
+    summary=lambda a: "glob %s%s" % (
+        a.get("pattern", "?"),
+        " under %s" % a["path"] if a.get("path") else ""),
 )
 def glob(ctx, pattern, path=None, limit=200):
     root = ctx.resolve(path)
-    if not os.path.isdir(root):
+    if not pathisdir(root):
         return Result.fail("%s is not a directory" % ctx.rel(root))
 
     limit = max(1, min(int(limit or 200), 1000))
@@ -77,7 +91,7 @@ def glob(ctx, pattern, path=None, limit=200):
     for filepath in _walk(root):
         if _match_glob(filepath, root, pattern):
             try:
-                found.append((os.path.getmtime(filepath), filepath))
+                found.append((pathmtime(filepath), filepath))
             except OSError:
                 found.append((0, filepath))
 
@@ -113,12 +127,16 @@ def glob(ctx, pattern, path=None, limit=200):
         "limit": {"type": "integer", "description": "Max matches to return (default 100)."},
     },
     required=["pattern"],
-    summary=lambda a: "grep %s" % a.get("pattern", "?"),
+    summary=lambda a: "grep %s%s%s" % (
+        a.get("pattern", "?"),
+        " in %s" % a["glob"] if a.get("glob") else "",
+        " (%s)" % a["mode"] if a.get("mode") and a["mode"] != "content"
+        else ""),
 )
 def grep(ctx, pattern, path=None, glob=None, mode="content",
          ignore_case=False, context=0, limit=100):
     root = ctx.resolve(path)
-    if not os.path.exists(root):
+    if not pathexists(root):
         return Result.fail("%s does not exist" % ctx.rel(root))
 
     flags = re.MULTILINE | (re.IGNORECASE if ignore_case else 0)
@@ -137,7 +155,7 @@ def grep(ctx, pattern, path=None, glob=None, mode="content",
     limit = max(1, min(int(limit or 100), MAX_MATCHES))
     context = max(0, min(int(context or 0), 10))
 
-    if os.path.isfile(root):
+    if pathisfile(root):
         candidates = [root]
     else:
         candidates = [p for p in _walk(root)
@@ -195,9 +213,9 @@ def _scan(paths, rx, context):
 
     def scan_one(filepath):
         try:
-            if os.path.getsize(filepath) > MAX_FILE_BYTES:
+            if pathsize(filepath) > MAX_FILE_BYTES:
                 return None
-            with open(filepath, "rb") as fh:
+            with open_file(filepath, "rb") as fh:
                 blob = fh.read()
         except OSError:
             return None

@@ -15,8 +15,8 @@ differences:
 
 import json
 import time
-import urllib.error
-import urllib.request
+
+from . import __version__
 
 RETRY_STATUS = (408, 409, 429, 500, 502, 503, 504, 529)
 
@@ -99,6 +99,7 @@ class Client:
 
     def models(self):
         """Best-effort model listing; returns [] when unsupported."""
+        import urllib.request
         paths = {"ollama": "/api/tags", "openai": "/v1/models",
                  "anthropic": "/v1/models"}
         req = urllib.request.Request(
@@ -121,7 +122,7 @@ class Client:
 
     def _headers(self):
         headers = {"Content-Type": "application/json",
-                   "User-Agent": "ajna/0.1", "Accept": "*/*"}
+                   "User-Agent": "ajna/" + __version__, "Accept": "*/*"}
         if self.kind == "anthropic":
             headers["x-api-key"] = self.key
             headers["anthropic-version"] = "2023-06-01"
@@ -130,10 +131,19 @@ class Client:
         return headers
 
     def _request(self, url, body, headers, attempt=0):
+        # Imported here, not at the top: urllib.request drags in http.client
+        # and the email package, ~65 ms that every `ajna --version` and every
+        # prompt-before-first-request was paying for nothing.
+        import urllib.error
+        import urllib.request
         data = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
-            return urllib.request.urlopen(req, timeout=self.timeout)
+            # Not plain urlopen. With HTTP_PROXY set -- normal in an office --
+            # urllib sends *everything* through it, including a model running
+            # on this machine and an ajna proxy on the LAN. See netinfo.
+            from . import netinfo
+            return netinfo.open_url(req, timeout=self.timeout, url=url)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:400]
             if exc.code in RETRY_STATUS and attempt < 3:
