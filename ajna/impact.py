@@ -35,6 +35,7 @@ symmetric with the cost of running a few extra tests:
 
 import ast
 import os
+import re
 
 TEST_PREFIXES = ("test_",)
 TEST_DIRS = ("tests", "test")
@@ -53,6 +54,36 @@ def _module_name(path, root):
     if parts and parts[-1] == "__init__":
         parts.pop()
     return ".".join(parts) if parts else None
+
+
+def import_names(path, root):
+    """Every dotted name this file may be imported by.
+
+    The path from the project root is one. But a project with a `src/` folder,
+    or with `services/api/` on sys.path, imports `pkg.core`, not
+    `src.pkg.core`; matching only the full path found no importer there and
+    answered "no test is affected", the one wrong answer that looks like good
+    news. So each leading folder that is not itself a package may be dropped,
+    and a root that is a package adds its own name.
+    """
+    full = _module_name(path, root)
+    if not full:
+        return set()
+    names = {full}
+    parts = full.split(".")
+    folder = os.path.abspath(root)
+    if os.path.isfile(os.path.join(folder, "__init__.py")):
+        prefix = full
+        while os.path.isfile(os.path.join(folder, "__init__.py")):
+            folder, name = os.path.split(folder)
+            prefix = name + "." + prefix
+        return names | {prefix}
+    for i, part in enumerate(parts[:-1]):
+        folder = os.path.join(folder, part)
+        if os.path.isfile(os.path.join(folder, "__init__.py")):
+            break
+        names.add(".".join(parts[i + 1:]))
+    return names
 
 
 def _imports(source, own_module, is_package):
@@ -143,6 +174,7 @@ class Graph:
         self.dynamic = set()     # modules that import by computed name
         self.tests = set()       # dotted names that are test modules
         self.launchers = set()   # tests that run the program as a subprocess
+        self.known_as = {}       # name used in an import -> {dotted names}
         self._importers = None
         self._direct_importers = None
 
@@ -163,6 +195,8 @@ class Graph:
                 except OSError:
                     continue
                 self.modules[module] = path
+                for alias in import_names(path, self.root):
+                    self.known_as.setdefault(alias, set()).add(module)
                 targets, direct, dynamic = _imports(
                     source, module, name == "__init__.py")
                 self.imports[module] = targets
@@ -188,7 +222,6 @@ class Graph:
         if cached is not None:
             return cached
         reverse = {}
-        known = set(self.modules)
         source = self.direct if direct_only else self.imports
         for module, targets in source.items():
             for target in targets:
@@ -197,8 +230,8 @@ class Graph:
                 parts = target.split(".")
                 for size in range(1, len(parts) + 1):
                     candidate = ".".join(parts[:size])
-                    if candidate in known:
-                        reverse.setdefault(candidate, set()).add(module)
+                    for real in self.known_as.get(candidate, ()):
+                        reverse.setdefault(real, set()).add(module)
         if direct_only:
             self._direct_importers = reverse
         else:
@@ -252,9 +285,17 @@ class Graph:
                     "%s imports by computed name, so its reach cannot be "
                     "traced" % module)
 
+        # Anything that imports by computed name may be importing this.
         reached = set()
-        for module in changed:
+        for module in set(changed) | self.dynamic:
             reached |= self.dependents(module)
+        # pytest loads conftest.py for every test beside or below it, without
+        # any test importing it.
+        for module in list(reached):
+            path = self.modules[module]
+            if os.path.basename(path) == "conftest.py":
+                below = os.path.dirname(path) + os.sep
+                reached |= {t for t in self.tests if self.modules[t].startswith(below)}
         selected = {t for t in self.tests if t in reached}
 
         # A test that starts the program in another process is invisible to
@@ -267,7 +308,7 @@ class Graph:
         return selected | self.launchers, None
 
 
-LAUNCHES = ("subprocess", "Popen", "os.system", "os.spawn", "pty.spawn")
+LAUNCHES = re.compile(r"subprocess|Popen|os\.(?:system|spawn|popen)|pty\.spawn")
 
 
 def _launches_a_process(source):
@@ -276,15 +317,12 @@ def _launches_a_process(source):
     Crude on purpose. A false positive costs one extra test module in every
     selection; a false negative costs a green tick that means nothing.
     """
-    return any(marker in source for marker in LAUNCHES)
+    return bool(LAUNCHES.search(source))
 
 
 def _looks_like_a_test(path, name):
-    if name.startswith(TEST_PREFIXES):
-        return True
-    parts = os.path.normpath(path).split(os.sep)
-    return any(part in TEST_DIRS for part in parts[:-1]) and \
-        name.startswith(TEST_PREFIXES)
+    # Both spellings pytest collects by default.
+    return name.startswith(TEST_PREFIXES) or name.endswith("_test.py")
 
 
 def blast_radius(root, changed_paths):

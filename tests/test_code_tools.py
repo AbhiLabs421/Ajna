@@ -203,6 +203,18 @@ class RenameTest(Base):
         self.assertIn("global Thing\n    Thing = 2", out)
         self.assertIn("f'{Thing} and Item {Thing!r}'", out)
 
+    def test_a_src_layout(self):
+        # Imported as `pkg.core`, stored as `src/pkg/core.py`. Matching only
+        # the stored path renamed the definition and none of its uses.
+        for name, text in (("src/pkg/__init__.py", ""), ("src/pkg/core.py", "def parse():\n    pass\n"),
+                           ("src/pkg/other.py", "from .core import parse\n"),
+                           ("tests/test_a.py", "from pkg.core import parse\nimport pkg.core\npkg.core.parse()\n")):
+            self.write(name, text)
+        self.assertFalse(self.rename().error)
+        self.assertEqual(self.get("tests/test_a.py"),
+                         "from pkg.core import read_it\nimport pkg.core\npkg.core.read_it()\n")
+        self.assertIn("read_it", self.get("src/pkg/other.py"))
+
     def test_refusals_change_nothing(self):
         self.put(m="def parse(x):\n    return x\n", other="def parse(y):\n    return y\n",
                  app="from m import parse\ndef read_it():\n    return 2\nparse(read_it())\n")
@@ -238,6 +250,23 @@ class ImpactTest(Base):
         self.assertIn("test_mid.py", out)
         self.assertNotIn("test_other.py", out)
         self.assertIn("No test imports", self.call("impact", paths=["lone.py"]).content)
+
+    def test_it_never_wrongly_says_no_test_is_affected(self):
+        for name, text in (("src/pkg/__init__.py", ""), ("src/pkg/core.py", "X = 1\n"),
+                           ("t/test_direct.py", "from pkg.core import X\n"),
+                           ("t/core_test.py", "import pkg.core\n"),
+                           ("t/test_dyn.py", "import importlib\nimportlib.import_module('pkg.' + 'core')\n"),
+                           ("t/test_none.py", "Z = 1\n"),
+                           ("t/cfg/conftest.py", "import pkg.core\n"),
+                           ("t/cfg/test_fixture.py", "def test(thing):\n    assert thing\n")):
+            self.write(name, text)
+        out = self.call("impact", paths=["src/pkg/core.py"]).content
+        for wanted in ("test_direct.py", "core_test.py", "test_dyn.py", "test_fixture.py"):
+            self.assertIn(wanted, out)
+        self.assertNotIn("test_none.py", out)
+        out = self.call("impact", paths=["t/cfg/conftest.py"]).content
+        self.assertIn("test_fixture.py", out)
+        self.assertNotIn("test_direct.py", out)
 
     @unittest.skipUnless(shutil.which("git"), "git is not installed")
     def test_git_changes_when_the_workspace_is_a_subfolder(self):

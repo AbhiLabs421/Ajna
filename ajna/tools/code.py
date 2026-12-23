@@ -694,7 +694,8 @@ def plan_rename(root, old, new, defining=None):
             raise ValueError("%r is defined in several files: %s. Pass `path` to say which."
                              % (old, ", ".join(os.path.relpath(h, root) for h in homes)))
     home = homes[0]
-    home_module = _module_of(home, root)
+    from ..impact import import_names
+    home_modules = import_names(home, root)
     results = {}
     notes = ["%s mentions %r but does not parse, so it was skipped"
              % (os.path.relpath(p, root), old) for p in unread]
@@ -709,25 +710,25 @@ def plan_rename(root, old, new, defining=None):
         src_lines = source.split("\n")
 
         def is_symbol(node, own=None):
-            return isinstance(node, ast.ImportFrom) and _resolve_from(node, own) == home_module
+            return isinstance(node, ast.ImportFrom) and _resolve_from(node, own) in home_modules
         own = (mod or "") + ".__init__" if path.endswith("__init__.py") else mod
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 origin = _resolve_from(node, own)
                 for alias in node.names:
-                    if origin == home_module and alias.name == "*":
+                    if origin in home_modules and alias.name == "*":
                         local.add(old)
-                    elif origin == home_module and alias.name == old:
+                    elif origin in home_modules and alias.name == old:
                         span = _import_name_span(src_lines, node, old)
                         if span:
                             import_spans.add(span)
                         if not alias.asname:
                             local.add(old)
-                    elif origin and "%s.%s" % (origin, alias.name) == home_module:
+                    elif origin and "%s.%s" % (origin, alias.name) in home_modules:
                         aliases.add(alias.asname or alias.name)   # from pkg import mod
             elif isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == home_module:
+                    if alias.name in home_modules:
                         aliases.add(alias.asname or alias.name)
         if not local and not aliases and not import_spans:
             continue

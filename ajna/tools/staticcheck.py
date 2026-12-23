@@ -25,7 +25,7 @@ from . import SKIP_DIRS, Result, register
 from .. import lazy, repair, ui
 
 ast = lazy.module("ast")
-importlib_util = lazy.module("importlib.util")
+validate_syntax = repair.validate_syntax
 
 MAX_FILES = 8000
 MAX_BYTES = 2 * 1024 * 1024
@@ -90,7 +90,13 @@ def _stdlib():
 def _local_modules(root, start_dir):
     """Top-level names importable from the project itself."""
     names = set()
-    for folder in {root, start_dir, os.path.join(root, "src"), os.path.join(root, "lib")}:
+    folders = {root, start_dir, os.path.join(root, "src"), os.path.join(root, "lib")}
+    # A service in backend/ imports `app` from backend/, wherever the file is.
+    folder = start_dir
+    while folder.startswith(root) and folder != root:
+        folder = os.path.dirname(folder)
+        folders.add(folder)
+    for folder in folders:
         if not os.path.isdir(folder):
             continue
         for entry in os.listdir(folder):
@@ -102,34 +108,49 @@ def _local_modules(root, start_dir):
     return names
 
 
-def _guarded_imports(tree):
-    """Imports inside try/except ImportError are optional by design."""
+_VERSION_TESTS = {"TYPE_CHECKING", "version_info", "PY2", "PY3", "platform", "name", "hexversion"}
+
+
+def _guarded_imports(nodes):
+    """Imports the code itself treats as optional: inside try/except
+    ImportError, or under a test of the Python version, the platform or
+    TYPE_CHECKING."""
     guarded = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Try):
-            catches = []
-            for h in node.handlers:
-                if h.type is None:
-                    catches.append("Exception")
-                else:
-                    for t in (h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]):
-                        catches.append(getattr(t, "id", getattr(t, "attr", "")))
-            if any(c in ("ImportError", "ModuleNotFoundError", "Exception") for c in catches):
-                for inner in node.body:
-                    for sub in ast.walk(inner):
-                        if isinstance(sub, (ast.Import, ast.ImportFrom)):
-                            guarded.add(id(sub))
+            caught = [getattr(t, "id", getattr(t, "attr", "")) for h in node.handlers if h.type is not None
+                      for t in (h.type.elts if isinstance(h.type, ast.Tuple) else [h.type])]
+            if not (any(h.type is None for h in node.handlers)
+                    or {"ImportError", "ModuleNotFoundError", "Exception"} & set(caught)):
+                continue
+            # The handlers too: `except ImportError: import the_old_name`.
+            inside = node.body + node.handlers
+        elif isinstance(node, ast.If):
+            if not any(getattr(n, "id", getattr(n, "attr", "")) in _VERSION_TESTS for n in ast.walk(node.test)):
+                continue
+            inside = node.body + node.orelse
+        else:
+            continue
+        guarded |= {id(n) for part in inside for n in ast.walk(part)
+                    if isinstance(n, (ast.Import, ast.ImportFrom))}
     return guarded
 
 
-def _python_problems(path, text, root, stdlib, found):
+def _python_problems(path, text, root, stdlib, found, cache):
     try:
         tree = ast.parse(text, path)
     except SyntaxError:
         return
-    guarded = _guarded_imports(tree)
-    local = _local_modules(root, os.path.dirname(path))
-    for node in ast.walk(tree):
+    import importlib.util
+    nodes = list(ast.walk(tree))
+    guarded = _guarded_imports(nodes)
+    folder = os.path.dirname(path)
+    if folder not in cache:
+        cache[folder] = _local_modules(root, folder)
+    local = cache[folder]
+    at_top = {id(n) for n in tree.body}
+    reported = set()
+    for node in nodes:
         if isinstance(node, ast.Call):
             fn = node.func
             name = getattr(fn, "id", None) or getattr(fn, "attr", None)
@@ -147,14 +168,19 @@ def _python_problems(path, text, root, stdlib, found):
         for top in tops:
             if top in stdlib or top in local or top == "__future__":
                 continue
-            try:
-                spec = importlib_util.find_spec(top)   # a top-level lookup runs no code
-            except (ImportError, ValueError):
-                spec = None
-            if spec is None:
-                hint = PIP_NAMES.get(top, top)
-                found.append(("error", path, node.lineno,
-                              "import %s: not installed here (pip install %s)" % (top, hint)))
+            if (None, top) not in cache:
+                try:
+                    cache[None, top] = importlib.util.find_spec(top) is not None   # runs no code
+                except (ImportError, ValueError):
+                    cache[None, top] = False
+            if cache[None, top] or top in reported:
+                continue
+            reported.add(top)
+            hint = PIP_NAMES.get(top, top)
+            # Inside a function it may never run: worth knowing, not broken.
+            found.append(("error" if id(node) in at_top else "warning", path, node.lineno,
+                          "import %s: not installed here (pip install %s)%s" % (
+                              top, hint, "" if id(node) in at_top else ", only needed if this code runs")))
 
 
 def _package_json(start, root):
@@ -197,6 +223,44 @@ def _js_problems(path, text, root, found, cache):
 _CONFLICT = re.compile(r"^(<{7} |>{7} |={7}$)", re.M)
 
 
+CHECKED_EXT = {".py", ".pyw", ".json", ".toml", ".xml", ".svg", ".ipynb", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".md", ".txt", ".yml", ".yaml", ".html", ".css", ".go", ".rs", ".java", ".cs", ".c", ".cpp", ".h", ".php", ".rb", ".sql"}
+
+
+def scan_project(target, root):
+    """([(level, path, line, message)], files read), by reading alone."""
+    found = []
+    stdlib = _stdlib()
+    cache, js_cache = {}, {}
+    scanned = 0
+    for file in _walk(target):
+        ext = os.path.splitext(file)[1].lower()
+        if ext not in CHECKED_EXT:
+            continue
+        text = _read(file)
+        if text is None:
+            continue
+        scanned += 1
+        if ext == ".ipynb":
+            err = validate_syntax(file[:-6] + ".json", text)
+        elif os.path.basename(file) in ("tsconfig.json", "jsconfig.json", ".eslintrc.json") or \
+                file.endswith((".code-workspace",)) or "/.vscode/" in file.replace("\\", "/"):
+            err = None          # JSON with comments, by design
+        else:
+            err = validate_syntax(file, text)
+        if err:
+            m = re.search(r"line (\d+)", err)
+            found.append(("error", file, int(m.group(1)) if m else 0, err))
+        markers = _CONFLICT.findall(text)
+        if any(x.startswith("<") for x in markers) and any(x.startswith(">") for x in markers):
+            line = text.count("\n", 0, re.search(r"^<{7} ", text, re.M).start()) + 1
+            found.append(("error", file, line, "unresolved merge conflict markers"))
+        if ext in (".py", ".pyw") and not err:
+            _python_problems(file, text, root, stdlib, found, cache)
+        elif ext in (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"):
+            _js_problems(file, text, root, found, js_cache)
+    return found, scanned
+
+
 @register(
     "check",
     """
@@ -213,40 +277,7 @@ def check(ctx, path=None):
     target = ctx.resolve(path) if path else ctx.root
     if not os.path.exists(target):
         return Result.fail("%s does not exist" % ctx.rel(target))
-    found = []
-    stdlib = _stdlib()
-    js_cache = {}
-    scanned = 0
-    for file in _walk(target):
-        ext = os.path.splitext(file)[1].lower()
-        if ext not in (".py", ".pyw", ".json", ".toml", ".xml", ".svg", ".ipynb",
-                       ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".md", ".txt",
-                       ".yml", ".yaml", ".html", ".css", ".go", ".rs", ".java", ".cs",
-                       ".c", ".cpp", ".h", ".php", ".rb", ".sql"):
-            continue
-        text = _read(file)
-        if text is None:
-            continue
-        scanned += 1
-        if ext == ".ipynb":
-            err = repair.validate_syntax(file[:-6] + ".json", text)
-        elif os.path.basename(file) in ("tsconfig.json", "jsconfig.json", ".eslintrc.json") or \
-                file.endswith((".code-workspace",)) or "/.vscode/" in file.replace("\\", "/"):
-            err = None          # JSON with comments, by design
-        else:
-            err = repair.validate_syntax(file, text)
-        if err:
-            m = re.search(r"line (\d+)", err)
-            found.append(("error", file, int(m.group(1)) if m else 0, err))
-        markers = _CONFLICT.findall(text)
-        if any(x.startswith("<") for x in markers) and any(x.startswith(">") for x in markers):
-            line = text.count("\n", 0, re.search(r"^<{7} ", text, re.M).start()) + 1
-            found.append(("error", file, line, "unresolved merge conflict markers"))
-        if ext in (".py", ".pyw") and not err:
-            _python_problems(file, text, ctx.root, stdlib, found)
-        elif ext in (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"):
-            _js_problems(file, text, ctx.root, found, js_cache)
-
+    found, scanned = scan_project(target, ctx.root)
     errors = [f for f in found if f[0] == "error"]
     warnings = [f for f in found if f[0] == "warning"]
     if not found:
@@ -281,7 +312,7 @@ SECRET_PATTERNS = [
     ("JSON web token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
     ("Password in a URL", re.compile(r"\b[a-z][a-z0-9+.-]{1,20}://[^/\s:@\"']{1,64}:([^@\s/\"']{6,})@[\w.-]+")),
 ]
-_ASSIGN = re.compile(r"""(?i)\b([A-Z0-9_]*(?:password|passwd|secret|api[_-]?key|apikey|token|access[_-]?key|private[_-]?key)[A-Z0-9_]*)\s*[:=]\s*["']?([^"'\s,;#]{8,})""")
+_ASSIGN = re.compile(r"""(?i)\b([A-Z0-9_]*(?:password|passwd|secret|api[_-]?key|apikey|token|access[_-]?key|private[_-]?key)[A-Z0-9_]*)["']?\s*[:=]\s*(["']?)([^"'\s,;#]{8,})""")
 _PLACEHOLDER = re.compile(r"(?i)(x{4,}|\*{3,}|changeme|change_me|your[_-]|example|dummy|placeholder|"
                           r"redacted|<[^>]*>|\$\{|\{\{|%\(|process\.env|os\.environ|getenv|"
                           r"settings\.|config\.|env\[|test|fake|sample|none|null|true|false)")
@@ -321,7 +352,13 @@ def scan_text(text):
                     seen.add(key)
                     hits.append((number, kind, mask(value)))
         for m in _ASSIGN.finditer(line):
-            value = m.group(2).strip("\"'`")
+            quoted, value = m.group(2), m.group(3).strip("\"'`")
+            # `token = secrets.token_hex(8)` is code that makes a secret, not
+            # one; and real keys have digits, or at least mixed case.
+            if not quoted and (not re.search(r"\d", value) or re.search(r"[()\[\]{}<>$]|\w\.\w", value)):
+                continue
+            if not re.search(r"\d", value) and (value.lower() == value or value.isalpha()):
+                continue
             if (len(value) < 12 or _PLACEHOLDER.search(value) or entropy(value) < 3.5
                     or (number, value) in seen or any(value in h[2] for h in hits)):
                 continue
@@ -332,12 +369,35 @@ def scan_text(text):
     return hits
 
 
+LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "cargo.lock"}
+
+
+def is_env_file(path):
+    name = os.path.basename(path)
+    return (name == ".env" or name.startswith(".env.")) and not name.endswith(
+        (".example", ".sample", ".template"))
+
+
+def scan_secrets(target):
+    """([(path, line, kind, masked value)], files read)."""
+    hits, count = [], 0
+    for file in _walk(target):
+        name = os.path.basename(file).lower()
+        if name in LOCK_FILES or not (name.startswith(".env") or os.path.splitext(name)[1] in TEXT_EXT):
+            continue
+        text = _read(file)
+        if text is None:
+            continue
+        count += 1
+        hits += [(file, line, kind, masked) for line, kind, masked in scan_text(text)]
+    return hits, count
+
+
 def _env_files_not_ignored(ctx, root):
     out = []
     git = shutil.which("git")
     for file in _walk(root):
-        name = os.path.basename(file)
-        if not (name == ".env" or name.startswith(".env.")) or name.endswith((".example", ".sample", ".template")):
+        if not is_env_file(file):
             continue
         if git:
             done = subprocess.run([git, "check-ignore", "-q", "--", file], cwd=ctx.root,
@@ -392,20 +452,8 @@ def secrets(ctx, path=None, staged=False):
         target = ctx.resolve(path) if path else ctx.root
         if not os.path.exists(target):
             return Result.fail("%s does not exist" % ctx.rel(target))
-        count = 0
-        for file in _walk(target):
-            name = os.path.basename(file).lower()
-            ext = os.path.splitext(name)[1]
-            if ext not in TEXT_EXT and not name.startswith(".env"):
-                continue
-            if name in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "cargo.lock"):
-                continue
-            text = _read(file)
-            if text is None:
-                continue
-            count += 1
-            for line, kind, masked in scan_text(text):
-                findings.append((ctx.rel(file), line, kind, masked))
+        hits, count = scan_secrets(target)
+        findings = [(ctx.rel(f), line, kind, masked) for f, line, kind, masked in hits]
         for env in _env_files_not_ignored(ctx, target):
             findings.append((ctx.rel(env), 0, ".env file not in .gitignore", "would be committed"))
         scanned = "%d files" % count

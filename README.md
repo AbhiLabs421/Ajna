@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![Tests](https://img.shields.io/badge/tests-1128%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1138%20passing-brightgreen)
 
 A terminal coding agent in pure Python: **zero third-party packages**, no build
 step, no virtualenv, and it starts in about a fifth of a second. Bring a key
@@ -657,6 +657,16 @@ renamed methods along with the function they shared a name with, lost the
 first of two sections for one file, and could delete outside the workspace.
 Each is now a test. As a harder check, six of ajna's own names were renamed in
 a copy, 488 places in total, and 167 of its tests still passed there.
+
+## The checks as an agent skill
+
+`python scripts/build_skill.py` builds `ajna-code-check.zip`: four of the
+checks above (what is visibly broken, which tests a change can break, tests
+that cannot fail, leaked credentials) as standalone read-only scripts with a
+SKILL.md, for agents that load skills. They are lifted from ajna's own source,
+so the two cannot drift apart. Run on pip, Django, requests, NumPy, pandas,
+scikit-learn, FastAPI and NetworkX, the credential check raised 3 alarms in
+total, all on example or local test connection strings.
 
 ## Everyday tools that need no shell
 
@@ -1680,7 +1690,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1128 tests
+python -m unittest discover -s tests -v     # 1138 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing
