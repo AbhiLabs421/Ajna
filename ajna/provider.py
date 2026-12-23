@@ -160,7 +160,7 @@ class Client:
                 rejected = _rejected_tool_call(raw)
                 if rejected:
                     raise _RejectedToolCall(rejected)
-                if '"output_parse_failed"' in raw and attempt < 2:
+                if ('"output_parse_failed"' in raw or '"tool_use_failed"' in raw) and attempt < 2:
                     # Groq: the model's output did not parse this time. It is
                     # sampling, so the same request usually succeeds next time.
                     return self._request(url, body, headers, attempt + 1)
@@ -467,7 +467,9 @@ def _rejected_tool_call(raw):
     try:
         parsed = json.loads(generation)
     except ValueError:
-        return None
+        # Qwen and some Llama builds write calls as tagged text instead:
+        #   <tool_call><function=sheet><parameter name="path">a.xlsx</parameter>
+        return _tagged_calls(generation)
     items = parsed if isinstance(parsed, list) else [parsed]
     calls = []
     for i, item in enumerate(items):
@@ -504,3 +506,32 @@ def _minutes(seconds):
     if seconds >= 60:
         return "%d min" % round(seconds / 60)
     return "%d s" % seconds
+
+
+def _tagged_calls(text):
+    """Tool calls written as <function=name><parameter name="k">v</parameter>."""
+    import re
+    calls = []
+    blocks = re.split(r"<\s*function\s*=\s*", text)[1:]
+    for i, block in enumerate(blocks):
+        m = re.match(r"([\w.-]+)\s*>", block)
+        if not m:
+            continue
+        name, body = m.group(1), block[m.end():]
+        body = re.split(r"<\s*/\s*function\s*>", body)[0]
+        args = {}
+        for p in re.finditer(r"<\s*param(?:eter)?\s+name\s*=\s*[\"']?([\w-]+)[\"']?\s*>(.*?)"
+                             r"(?:<\s*/\s*param(?:eter)?\s*>|(?=<\s*param)|$)", body, re.S):
+            value = p.group(2).strip()
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+            args[p.group(1)] = value
+        if not args and body.strip().startswith("{"):
+            try:
+                args = json.loads(body.strip())
+            except ValueError:
+                args = {}
+        calls.append(ToolCall("call_tagged_%d" % i, name, json.dumps(args)))
+    return calls or None

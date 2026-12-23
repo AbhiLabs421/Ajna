@@ -69,6 +69,36 @@ TOOL_ALIASES = {
 
     "security_audit": "audit", "scan_security": "audit", "vuln_scan": "audit",
 
+    "git_status": "git", "git_diff": "git", "git_log": "git", "git_show": "git",
+    "git_blame": "git", "git_branch": "git",
+
+    "mv": "files", "cp": "files", "rm": "files", "mkdir": "files",
+    "move": "files", "copy": "files", "delete": "files", "remove": "files",
+    "move_file": "files", "copy_file": "files", "delete_file": "files",
+    "remove_file": "files", "rename": "files", "rename_file": "files",
+    "make_dir": "files", "create_directory": "files", "create_folder": "files",
+    "file_info": "files",
+
+    "lint": "check", "check_syntax": "check", "validate": "check",
+    "syntax_check": "check", "find_secrets": "secrets", "scan_secrets": "secrets",
+    "secret_scan": "secrets",
+
+    "calculator": "calc", "calculate": "calc", "math": "calc", "compute": "calc",
+    "evaluate": "calc", "date": "calc", "datetime": "calc",
+
+    "base64": "convert", "hash": "convert", "sha256": "convert", "md5": "convert",
+    "uuid": "convert", "json": "convert", "jq": "convert", "encode": "convert",
+    "decode": "convert", "jwt_decode": "convert",
+
+    "sqlite3": "sqlite", "sql": "sqlite", "query_db": "sqlite", "database": "sqlite",
+    "db_query": "sqlite",
+
+    "unzip": "archive", "zip": "archive", "untar": "archive", "tar": "archive",
+    "extract": "archive", "extract_archive": "archive", "compress": "archive",
+
+    "system_info": "sysinfo", "which": "sysinfo", "env_info": "sysinfo",
+    "environment": "sysinfo",
+
     "task": "agent", "subagent": "agent", "spawn_agent": "agent",
     "delegate": "agent",
 }
@@ -91,6 +121,11 @@ ARG_ALIASES = {
     "task": ("prompt", "instruction", "instructions", "description", "goal"),
     "limit": ("max", "max_results", "count", "n", "head_limit"),
     "offset": ("start", "start_line", "from_line", "skip", "line_start"),
+    "dest": ("destination", "target", "to", "new_path", "dst", "destination_path",
+             "new_name", "target_path"),
+    "expression": ("expr", "formula", "calculation", "equation", "input"),
+    "sql": ("statement", "sql_query", "query"),
+    "source": ("src", "source_path", "folder_to_zip"),
 }
 
 

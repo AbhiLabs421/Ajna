@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![Tests](https://img.shields.io/badge/tests-1064%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1099%20passing-brightgreen)
 
 A terminal coding agent in pure Python: **zero third-party packages**, no build
 step, no virtualenv, and it starts in about a fifth of a second. Bring a key
@@ -24,11 +24,13 @@ actually break, and refuses tests that cannot fail.
 
 ## What's in 0.2
 
-22 built-in tools and a set of checks that run without the model deciding to:
+31 built-in tools and a set of checks that run without the model deciding to:
 
 | | |
 | --- | --- |
 | **Proof, not promises** | `prove` runs the tests before and after a fix to show the fix is what made them pass. `/xray` maps which files are risky to touch: how much depends on each one, and how many tests would notice if it broke. Test files that cannot fail (asserts that only run on an exception, and the like) come back as an error. |
+| **Everyday work without a shell** | `git` (status, diff, log, blame), `files` (move, copy, delete to a recoverable trash), `check` (syntax and missing imports, nothing run), `secrets` (leaked keys, masked), `calc` (exact math and dates), `convert` (base64, hashes, JSON queries, JWT), `sqlite` (read-only by default), `archive` (zip-slip safe), `sysinfo`. Each replaces a shell command an agent would otherwise need a sandbox to run safely. |
+| **Fits free tiers** | Only 14 core tools are sent with each request; the rest are listed by name and sent when a task needs them. A request is about 5k tokens instead of 11k, so it fits limits like Groq's 7k tokens a minute. |
 | **Excel, Word, PDF, PowerPoint** | `read` opens .pdf, .docx, .xlsx, .pptx, .odt and .ods as text, with no library and no Office installed. `sheet` reads ranges, finds cells and writes real .xlsx files; `doc` picks PDF pages and writes .docx from markdown. PDFs locked with no open password (most "secured" bank statements) open too. |
 | **A full security audit** | `/audit quick\|standard\|deep` maps the project, sends one read-only hunter per attack class (any language), gives every finding to a skeptic verifier, and writes REPORT.md. Findings that quote code which is not in the file are thrown out before anyone pays to verify them. |
 | **Security that proves itself** | `audit` finds vulnerabilities in *your* project and keeps only the ones it can demonstrate by running them. |
@@ -194,6 +196,15 @@ needs the opposite; handed a raw line it mis-parses the same command.
 | `notebook` | read and edit a `.ipynb` by cell |
 | `audit` | find vulnerabilities and prove each one by running it; `profile` runs the full multi-agent audit |
 | `sheet` | spreadsheets: list sheets, read a range, find a value, write .xlsx/.csv |
+| `git` | status, diff, log, show, blame, branches; read-only, no shell |
+| `files` | move, copy, mkdir, delete to a recoverable trash, restore |
+| `check` | files that do not parse, conflict markers, missing imports, stray breakpoints |
+| `secrets` | API keys, tokens, private keys and passwords in the code or staged changes |
+| `calc` | exact arithmetic, percentages, date differences and offsets |
+| `convert` | base64, url, hex, hashes, uuid, JSON format/query, CSV<->JSON, JWT, timestamps |
+| `sqlite` | tables, schema, read-only queries; changes only with `execute` |
+| `archive` | list, extract and create .zip and .tar.* safely |
+| `sysinfo` | OS, Python, memory, disk, and installed developer tools with versions |
 | `doc` | documents: read PDF pages or a deck, find text, write .docx from markdown |
 | `prove` | show a fix works by testing the code before and after it |
 | `agent` | delegate a job to a sub-agent with its own context |
@@ -567,6 +578,75 @@ Live, on a real bug, with `gpt-oss:120b`:
 
 The `shell` run said OK and proved nothing. `prove` is the line that means
 something: the same test fails on the code as it was eleven seconds earlier.
+
+## Everyday tools that need no shell
+
+Most of what an agent runs `shell` for is not building or testing. It is
+`git status`, moving a file, unzipping something, checking a hash, asking
+which version of node is installed, or doing arithmetic it should not do in
+its head. Through a shell each of those is a permission prompt, a command
+written for the wrong shell, and the ability to run anything at all, which is
+why people put agents in sandboxes.
+
+These do one thing each, the same on every OS, and none of them can do more
+than its name:
+
+- **`git`** runs git directly with a fixed argument list and only subcommands
+  that read. A ref that starts with `-` is refused, so `--output=` cannot be
+  smuggled in to write a file.
+- **`files`** works inside the workspace only. Delete moves to
+  `~/.ajna/trash`; `files restore` brings it back. An overwrite keeps what it
+  replaced. `.git` cannot be moved or deleted.
+- **`check`** parses every Python, JSON, TOML, XML and notebook file, finds
+  merge-conflict markers, Python imports that are not installed (it looks the
+  module up; it does not import it), JavaScript imports missing from
+  package.json, and `breakpoint()` left behind. Nothing is executed.
+- **`secrets`** finds keys for AWS, GitHub, OpenAI, Anthropic, Groq, Google,
+  Hugging Face, Slack and Stripe, private keys, JWTs, passwords in URLs and
+  high-entropy assignments, and .env files git would commit. It masks what it
+  finds: a scan should not leak the key into the chat log.
+- **`calc`** evaluates only numbers, operators and a fixed list of math
+  functions, by walking the syntax tree. `__import__`, attribute access and
+  10**10**10 are refused. Dates: `today + 45d`, `2026-03-31 - 2025-12-25`.
+- **`convert`** is pure functions: encodings, hashes (of files too), JSON
+  queries like `users[*].email`, CSV and JSON, JWT decoding, timestamps.
+- **`sqlite`** opens the database read-only at the SQLite level, so a
+  `DELETE` hidden in a query fails, and a runaway recursive query is stopped
+  after 15 seconds. Changes need `execute`, which asks and snapshots the file
+  for `/undo`.
+- **`archive`** refuses entries that would land outside the target folder,
+  links, absolute paths, and archives that inflate past 2 GB. `create` leaves
+  out .git, node_modules, virtualenvs and build output.
+- **`sysinfo`** reports OS, Python, memory, disk and which of ~35 developer
+  tools are installed. The only programs it runs are those, with their
+  version flag.
+
+## Small requests, for free tiers
+
+Thirty tool schemas are about 8k tokens. On Groq's free tier some models
+accept 7k input tokens a minute, so a request carrying every schema failed
+before the model saw it. Measured on this project: the system prompt plus all
+31 schemas was ~11k tokens; with the default `tool_set: "lean"` it is ~5k.
+
+Lean means: 14 core tools (read, write, edit, ls, glob, grep, shell, todo,
+fetch, agent, git, files, calc, check) are always sent; the others are listed
+by name in the system prompt and their schemas join the request when the
+task's wording calls for them (`.xlsx` brings `sheet`, "secret" brings
+`secrets`) or when the model uses one. Set `"tool_set": "all"` in
+`~/.ajna/config.json` to send everything every time.
+
+Measured with `qwen/qwen3.8-27b` on Groq's free tier (7k tokens a minute):
+before, every request failed with HTTP 413; after, it chose `calc` for a GST
+and date question, `sheet` and `doc` to read a spreadsheet cell and a PDF
+title, and `secrets` and `check` to find a leaked key and a missing package.
+A longer task (read a sheet, write a .docx, zip it) still exceeded 7k by its
+third step on that model; it completed the first two on `gpt-oss-20b` before
+the free daily quota ran out.
+
+Two things that run turned up and are fixed: Qwen sometimes writes tool calls
+as tagged text, which Groq rejects; those are now parsed and handed to the
+repair layer. And Groq's default model in `ajna --setup` had been retired;
+it is now `openai/gpt-oss-20b`.
 
 ## Office documents, with nothing installed
 
@@ -1521,7 +1601,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1064 tests
+python -m unittest discover -s tests -v     # 1099 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

@@ -37,7 +37,7 @@ PROVIDERS = {
         "kind": "openai",
         "base_url": "https://api.groq.com/openai",
         "key_env": "GROQ_API_KEY",
-        "default_model": "llama-3.3-70b-versatile",
+        "default_model": "openai/gpt-oss-20b",
     },
     "together": {
         "kind": "openai",
@@ -80,6 +80,7 @@ DEFAULTS = {
     "api_key_required": None,  # None = decide from the endpoint; False = never ask
     "require_proof": False,  # a fix must be demonstrated with `prove` before it is claimed
     "language": "",          # hinglish | hindi | english | auto | free text
+    "tool_set": "lean",      # lean: core tools + those a task needs | all: every schema, every request
 }
 
 

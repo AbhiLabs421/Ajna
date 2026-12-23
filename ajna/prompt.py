@@ -23,8 +23,13 @@ in the code — its naming, its error handling, its comment density — rather t
 importing your own style.
 
 Prefer precise tools over shell. `read`, `edit`, `grep`, and `glob` are faster
-and safer than `cat`, `sed`, and `find`. Use `shell` for what only a shell can
-do: builds, tests, git, package managers.
+and safer than `cat`, `sed`, and `find`. `git` reads the repository (status,
+diff, log, blame); `files` moves, copies and deletes, recoverably; `check`
+finds files that do not parse and imports that are missing, without running
+anything; `calc` does arithmetic and dates -- never work a number out in your
+head. `read` opens PDF, Word and Excel files too. Use `shell` for what only a
+shell can do: builds, tests, package installs, and git commands that change
+the repository.
 
 Batch independent work. When several reads or searches do not depend on each
 other, request them in a single turn — they run in parallel.
@@ -262,6 +267,14 @@ def build(root, cfg, extra=None):
     if cfg.get("require_proof"):
         parts.append(PROOF_REQUIRED)
     parts.append(CANNOT_DRAW)
+    if (cfg.get("tool_set") or "lean") != "all":
+        from . import tools as tools_mod
+        parts.append(
+            "## More tools\n\n"
+            "These exist too. Their parameters are sent once one is needed, to "
+            "keep each request small. Call any of them by name when it fits; "
+            "if an argument is missing the reply says which.\n\n"
+            + tools_mod.catalog())
     if _looks_like_web(root) and not os.environ.get("AJNA_NO_WEB_TRAPS"):
         parts.append(WEB_TRAPS)
 

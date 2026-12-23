@@ -48,8 +48,28 @@ class RejectedCallTest(unittest.TestCase):
             {"error": {"code": "tool_use_failed", "failed_generation": gen}}))
         self.assertEqual([c.name for c in calls], ["a", "b"])
 
+    def test_tagged_calls_from_qwen(self):
+        gen = ('<tool_call>\n<function=sheet>\n< parameter name="path">sales.xlsx\n</parameter>\n'
+               '<parameter name="range">A1:C3</parameter>\n<parameter name="formulas">true</parameter>\n'
+               '</function>\n</tool_call>')
+        calls = provider._rejected_tool_call(json.dumps(
+            {"error": {"code": "tool_use_failed", "failed_generation": gen}}))
+        self.assertEqual(calls[0].name, "sheet")
+        self.assertEqual(calls[0].args, {"path": "sales.xlsx", "range": "A1:C3", "formulas": True})
+
+    def test_an_unreadable_rejection_is_retried_once_more(self):
+        ok = mock.MagicMock()
+        ok.__iter__.return_value = iter([b'data: {"choices":[{"delta":{"content":"done"}}]}\n',
+                                         b"data: [DONE]\n"])
+        with mock.patch("ajna.netinfo.open_url",
+                        side_effect=[rejection("garbage that is no call"), ok]) as opened:
+            events = list(self.client().stream([{"role": "user", "content": "hi"}], tools=[]))
+        self.assertEqual(opened.call_count, 2)
+        self.assertIn(("text", "done"), events)
+
     def test_other_errors_still_raise(self):
-        with mock.patch("ajna.netinfo.open_url", side_effect=rejection("not json at all")):
+        with mock.patch("ajna.netinfo.open_url",
+                        side_effect=[rejection("not json at all")] * 3):
             with self.assertRaises(provider.ProviderError):
                 list(self.client().stream([{"role": "user", "content": "hi"}], tools=[]))
         self.assertIsNone(provider._rejected_tool_call('{"error": {"code": "rate_limited"}}'))

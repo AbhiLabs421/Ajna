@@ -380,6 +380,9 @@ class Agent:
         self.prefix = prefix              # indent for nested sub-agent output
         self.show_text = show_text        # sub-agents report only their summary
         self.tool_filter = tool_filter    # None means every registered tool
+        # Tools beyond the core set whose schemas are now being sent: added
+        # when a request's wording calls for them or the model uses one.
+        self.extra_tools = set()
         self.max_steps = max_steps or cfg.max_steps
         self.turn = 0
         # When set (by cli, to the session id), every compaction archives the
@@ -406,8 +409,11 @@ class Agent:
     def _schemas(self):
         every = tools_mod.schemas()
         if self.tool_filter is None:
+            lean = (self.cfg.get("tool_set") or "lean") != "all"
+            wanted = set(tools_mod.CORE) | self.extra_tools
             return [s for s in every
-                    if not (s["name"] == "agent" and self.depth >= MAX_DEPTH - 1)]
+                    if not (s["name"] == "agent" and self.depth >= MAX_DEPTH - 1)
+                    and (not lean or s["name"] in wanted)]
         return [s for s in every if s["name"] in self.tool_filter]
 
     # -- sub-agents -----------------------------------------------------
@@ -445,6 +451,8 @@ class Agent:
         """Run one exchange to completion. Returns the final assistant text."""
         if user_input:
             self.add_user(user_input)
+            if self.tool_filter is None:
+                self.extra_tools |= tools_mod.triggered(user_input)
 
         self.cancel.clear()
         self.steps = 0
@@ -461,6 +469,7 @@ class Agent:
         while self.steps < self.max_steps:
             self.steps += 1
             self._maybe_compact()
+            schemas = self._schemas()     # a tool used last step is sent from now on
 
             text, calls = self._one_turn(schemas)
             if self.cancel.is_set():
@@ -842,6 +851,8 @@ class Agent:
         tool = tools_mod.get(call.name)
         if tool is not None:
             call.args, _ = repair.fix_args(tool, call.args)
+            if self.tool_filter is None and call.name not in tools_mod.CORE:
+                self.extra_tools.add(call.name)
 
     def _visible_tools(self):
         tools_mod.load()

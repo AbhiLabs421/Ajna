@@ -6,9 +6,64 @@ the model reaches for them before the expensive ones.
 """
 
 import os
+import re
 
 REGISTRY = {}
 ORDER = []
+
+# Sent with every request. The rest are listed by name in the system prompt
+# and their full schemas join the request once they are needed: thirty tool
+# schemas are ~8k tokens, more than a whole request may be on several free
+# tiers (Groq allows 7k input tokens a minute on some models), so sending
+# everything up front made the first request fail outright.
+CORE = ("read", "write", "edit", "ls", "glob", "grep", "shell", "todo", "fetch",
+        "agent", "git", "files", "calc", "check")
+
+# Words in a request that mean a tool will be wanted, so it is sent from the
+# first step instead of after a guessed call.
+TRIGGERS = [
+    (r"\.(xlsx|xlsm|xls|csv|tsv|ods)\b|spreadsheet|excel|\bsheet\b", ("sheet",)),
+    (r"\.(pdf|docx|doc|pptx|ppt|odt|odp)\b|\bpdf\b|word (file|doc)|powerpoint|slides?\b", ("doc",)),
+    (r"\.(db|sqlite3?)\b|sqlite|database", ("sqlite",)),
+    (r"\.(zip|tar|tgz|gz|bz2|xz)\b|unzip|extract|archive|compress", ("archive",)),
+    (r"\.ipynb\b|notebook|jupyter", ("notebook",)),
+    (r"secret|api[ _-]?key|credential|leak|token", ("secrets",)),
+    (r"base64|\bhash\b|sha-?\d|md5|uuid|\bjwt\b|timestamp|json|encode|decode", ("convert",)),
+    (r"installed|version|\bnode\b|docker|system info|which tools|\bram\b|disk", ("sysinfo",)),
+    (r"search the web|google|latest|news|online|internet|look up", ("websearch",)),
+    (r"signature|documentation|docs for|api of|how do i use", ("docs",)),
+    (r"security|vulnerab|audit|pentest|pen-test|exploit", ("audit",)),
+    (r"prove|demonstrate the fix|show it works", ("prove",)),
+    (r"background|server|long[- ]running|watch mode|dev server", ("job",)),
+    (r"http request|endpoint|status code|headers|\bcurl\b|api call", ("curl",)),
+    (r"image|picture|png|photo|recolou?r|restyle|palette", ("imagine", "recolour", "restyle")),
+]
+_TRIGGERS = [(re.compile(p, re.I), names) for p, names in TRIGGERS]
+
+
+def triggered(text):
+    """Tools a request's wording says will be needed."""
+    wanted = set()
+    for pattern, names in _TRIGGERS:
+        if pattern.search(text or ""):
+            wanted.update(names)
+    return wanted
+
+
+def catalog():
+    """One line per tool not in CORE, for the system prompt."""
+    load()
+    lines = []
+    for name in ORDER:
+        if name in CORE:
+            continue
+        paragraph = REGISTRY[name].description.strip().split("\n\n")[0]
+        first = re.split(r"(?<=\.)\s", " ".join(paragraph.split()))[0]
+        if len(first) > 120:
+            first = first[:117].rsplit(" ", 1)[0] + "..."
+        lines.append("- `%s`: %s" % (name, first))
+    return "\n".join(lines)
+
 
 # Directories never worth walking into. Lives here rather than in files.py so
 # that importing it does not drag a tool module in as a side effect.
@@ -236,7 +291,8 @@ def load():
     if _loaded:
         return REGISTRY
     from . import (files, search, shell, misc, agents, web, localdocs, jobs,
-               notebooks, office, audit, prove, imagegen, imagegen_ops, net)  # noqa: F401
+               notebooks, office, gittool, fileops, staticcheck, utility,
+                   datatools, audit, prove, imagegen, imagegen_ops, net)  # noqa: F401
     _loaded = True
     return REGISTRY
 
