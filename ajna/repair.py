@@ -28,7 +28,8 @@ TOOL_ALIASES = {
     "save": "write", "save_file": "write", "put_file": "write", "new_file": "write",
 
     "str_replace": "edit", "replace": "edit", "replace_in_file": "edit",
-    "edit_file": "edit", "apply_patch": "edit", "patch": "edit",
+    "edit_file": "edit", "apply_patch": "patch", "apply_diff": "patch",
+    "diff_apply": "patch",
     "search_replace": "edit", "modify": "edit", "update_file": "edit",
 
     "list_dir": "ls", "list_directory": "ls", "listdir": "ls", "dir": "ls",
@@ -67,6 +68,10 @@ TOOL_ALIASES = {
     "write_docx": "doc", "create_docx": "doc", "write_word": "doc",
     "create_document": "doc", "pptx": "doc", "powerpoint": "doc",
 
+    "rename_symbol": "rename", "refactor_rename": "rename", "refactor": "rename",
+    "symbols": "outline", "list_symbols": "outline", "file_structure": "outline",
+    "file_outline": "outline", "structure": "outline",
+    "affected_tests": "impact", "test_impact": "impact", "which_tests": "impact",
     "security_audit": "audit", "scan_security": "audit", "vuln_scan": "audit",
 
     "git_status": "git", "git_diff": "git", "git_log": "git", "git_show": "git",
@@ -75,7 +80,7 @@ TOOL_ALIASES = {
     "mv": "files", "cp": "files", "rm": "files", "mkdir": "files",
     "move": "files", "copy": "files", "delete": "files", "remove": "files",
     "move_file": "files", "copy_file": "files", "delete_file": "files",
-    "remove_file": "files", "rename": "files", "rename_file": "files",
+    "remove_file": "files", "rename_file": "files",
     "make_dir": "files", "create_directory": "files", "create_folder": "files",
     "file_info": "files",
 

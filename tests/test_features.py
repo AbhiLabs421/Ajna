@@ -28,7 +28,7 @@ class RepairNameTest(unittest.TestCase):
         for invented, expected in (
             ("exec", "shell"), ("bash", "shell"), ("run_command", "shell"),
             ("read_file", "read"), ("cat", "read"),
-            ("str_replace", "edit"), ("apply_patch", "edit"),
+            ("str_replace", "edit"), ("apply_patch", "patch"),
             ("list_dir", "ls"), ("search", "grep"), ("find_files", "glob"),
             ("web_fetch", "fetch"), ("task", "agent"),
         ):

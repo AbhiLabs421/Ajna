@@ -385,7 +385,8 @@ class LeanToolsTest(unittest.TestCase):
         self.assertEqual(tools.triggered("total of column C in sales.xlsx"), {"sheet"})
         self.assertIn("doc", tools.triggered("summarise report.pdf"))
         self.assertIn("secrets", tools.triggered("did I leak an API key?"))
-        self.assertEqual(tools.triggered("rename the function foo to bar"), set())
+        self.assertEqual(tools.triggered("rename the function foo to bar"), {"rename"})
+        self.assertEqual(tools.triggered("fix the typo in the docstring"), set())
 
     def test_using_a_tool_keeps_it(self):
         from ajna.provider import ToolCall

@@ -17,7 +17,7 @@ ORDER = []
 # tiers (Groq allows 7k input tokens a minute on some models), so sending
 # everything up front made the first request fail outright.
 CORE = ("read", "write", "edit", "ls", "glob", "grep", "shell", "todo", "fetch",
-        "agent", "git", "files", "calc", "check")
+        "agent", "git", "files", "calc", "check", "outline")
 
 # Words in a request that mean a tool will be wanted, so it is sent from the
 # first step instead of after a guessed call.
@@ -34,6 +34,9 @@ TRIGGERS = [
     (r"signature|documentation|docs for|api of|how do i use", ("docs",)),
     (r"security|vulnerab|audit|pentest|pen-test|exploit", ("audit",)),
     (r"prove|demonstrate the fix|show it works", ("prove",)),
+    (r"\brenam|refactor", ("rename",)),
+    (r"\bpatch\b|\bdiff\b|apply_patch", ("patch",)),
+    (r"which tests|affected tests|tests? (to|should i) run|test impact|break any tests?", ("impact",)),
     (r"background|server|long[- ]running|watch mode|dev server", ("job",)),
     (r"http request|endpoint|status code|headers|\bcurl\b|api call", ("curl",)),
     (r"image|picture|png|photo|recolou?r|restyle|palette", ("imagine", "recolour", "restyle")),
@@ -294,7 +297,7 @@ def load():
         return REGISTRY
     from . import (files, search, shell, misc, agents, web, localdocs, jobs,
                notebooks, office, gittool, fileops, staticcheck, utility,
-                   datatools, audit, prove, imagegen, imagegen_ops, net)  # noqa: F401
+                   datatools, code, audit, prove, imagegen, imagegen_ops, net)  # noqa: F401
     _loaded = True
     return REGISTRY
 
