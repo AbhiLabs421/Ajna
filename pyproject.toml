@@ -35,4 +35,4 @@ Issues = "https://github.com/AbhiLabs421/Ajna/issues"
 ajna = "ajna.cli:main"
 
 [tool.setuptools]
-packages = ["ajna", "ajna.tools", "ajna.imaging"]
+packages = ["ajna", "ajna.tools", "ajna.imaging", "ajna.office"]

@@ -55,6 +55,7 @@ class Client:
         self.key = cfg.api_key
         self.timeout = cfg.timeout
         self.usage = {"in": 0, "out": 0, "requests": 0}
+        self.last_error = None      # the most recent failure, for callers that batch
 
     # -- public ---------------------------------------------------------
 
@@ -67,7 +68,15 @@ class Client:
             self.cfg.temperature if temperature is None else temperature,
             self.cfg.max_tokens if max_tokens is None else max_tokens,
         )
-        resp = self._request(url, body, headers)
+        try:
+            resp = self._request(url, body, headers)
+        except _RejectedToolCall as rejected:
+            # The server refused a call to a tool it was not given. That is
+            # exactly the mistake the repair layer exists to absorb, so hand
+            # the call over as if it had arrived normally.
+            self.usage["requests"] += 1
+            yield ("tool_calls", rejected.calls)
+            return
         parser = {
             "ollama": self._parse_ollama,
             "openai": self._parse_openai,
@@ -145,7 +154,24 @@ class Client:
             from . import netinfo
             return netinfo.open_url(req, timeout=self.timeout, url=url)
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:400]
+            raw = exc.read(65536).decode("utf-8", "replace")
+            detail = raw[:400]
+            if exc.code == 400 and self.kind == "openai":
+                rejected = _rejected_tool_call(raw)
+                if rejected:
+                    raise _RejectedToolCall(rejected)
+                if '"output_parse_failed"' in raw and attempt < 2:
+                    # Groq: the model's output did not parse this time. It is
+                    # sampling, so the same request usually succeeds next time.
+                    return self._request(url, body, headers, attempt + 1)
+            wait = _advertised_wait(exc, raw)
+            if exc.code == 429 and wait and wait > 60:
+                # A daily or hourly cap. Three quick retries cannot succeed
+                # and only burn minutes; say how long instead.
+                self.last_error = ("rate limited: the provider says try again in "
+                                   "%s" % _minutes(wait))
+                raise ProviderError("%s (HTTP 429 from %s)\n%s"
+                                    % (self.last_error, url, detail))
             if exc.code in RETRY_STATUS and attempt < 3:
                 delay = min(2 ** attempt, 8)
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
@@ -156,6 +182,7 @@ class Client:
                         pass
                 time.sleep(delay)
                 return self._request(url, body, headers, attempt + 1)
+            self.last_error = "HTTP %d" % exc.code
             raise ProviderError("HTTP %d from %s\n%s" % (exc.code, url, detail))
         except urllib.error.URLError as exc:
             if attempt < 2:
@@ -412,3 +439,68 @@ def _to_anthropic(messages):
         else:
             out.append({"role": "user", "content": msg.get("content") or ""})
     return "\n\n".join(p for p in system_parts if p), out
+
+
+class _RejectedToolCall(Exception):
+    def __init__(self, calls):
+        Exception.__init__(self, "rejected tool call")
+        self.calls = calls
+
+
+def _rejected_tool_call(raw):
+    """Calls a server refused because their tool name was not in the request.
+
+    Groq validates tool calls server-side and answers 400 `tool_use_failed`
+    with the model's attempt in `failed_generation` -- a call to `open_file`
+    when the tool is `read`, say. Without this the turn simply failed, and on
+    a small model that was most of the turns.
+    """
+    try:
+        error = json.loads(raw).get("error") or {}
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(error, dict) or error.get("code") != "tool_use_failed":
+        return None
+    generation = error.get("failed_generation")
+    if not isinstance(generation, str) or not generation.strip():
+        return None
+    try:
+        parsed = json.loads(generation)
+    except ValueError:
+        return None
+    items = parsed if isinstance(parsed, list) else [parsed]
+    calls = []
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or (item.get("function") or {}).get("name")
+        args = item.get("arguments", item.get("parameters", {}))
+        if isinstance(args, dict):
+            args = json.dumps(args)
+        if name:
+            calls.append(ToolCall("call_rejected_%d" % i, str(name), args or "{}"))
+    return calls or None
+
+
+def _advertised_wait(exc, body):
+    """Seconds the server asks us to wait, from Retry-After or the message."""
+    import re
+    header = exc.headers.get("Retry-After") if exc.headers else None
+    if header:
+        try:
+            return float(header)
+        except ValueError:
+            pass
+    m = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", body or "")
+    if m and any(m.groups()):
+        h, mins, secs = (float(g) if g else 0.0 for g in m.groups())
+        return h * 3600 + mins * 60 + secs
+    return None
+
+
+def _minutes(seconds):
+    if seconds >= 3600:
+        return "%.1f hours" % (seconds / 3600)
+    if seconds >= 60:
+        return "%d min" % round(seconds / 60)
+    return "%d s" % seconds

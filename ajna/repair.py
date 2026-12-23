@@ -55,6 +55,20 @@ TOOL_ALIASES = {
     "internet_search": "websearch", "web": "websearch",
     "brave_search": "websearch", "tavily_search": "websearch",
 
+    "read_pdf": "read", "pdf_reader": "read", "read_docx": "read",
+    "read_word": "read", "read_excel": "read", "read_xlsx": "read",
+    "read_pptx": "read", "extract_text": "read", "read_document": "read",
+
+    "excel": "sheet", "xlsx": "sheet", "spreadsheet": "sheet",
+    "write_excel": "sheet", "create_excel": "sheet", "create_spreadsheet": "sheet",
+    "write_xlsx": "sheet", "csv": "sheet", "write_csv": "sheet", "sheets": "sheet",
+
+    "word": "doc", "docx": "doc", "pdf": "doc", "document": "doc",
+    "write_docx": "doc", "create_docx": "doc", "write_word": "doc",
+    "create_document": "doc", "pptx": "doc", "powerpoint": "doc",
+
+    "security_audit": "audit", "scan_security": "audit", "vuln_scan": "audit",
+
     "task": "agent", "subagent": "agent", "spawn_agent": "agent",
     "delegate": "agent",
 }
@@ -76,7 +90,7 @@ ARG_ALIASES = {
     "items": ("todos", "tasks", "list", "plan"),
     "task": ("prompt", "instruction", "instructions", "description", "goal"),
     "limit": ("max", "max_results", "count", "n", "head_limit"),
-    "offset": ("start", "start_line", "from_line", "skip"),
+    "offset": ("start", "start_line", "from_line", "skip", "line_start"),
 }
 
 

@@ -105,6 +105,27 @@ def read(ctx, path, offset=None, limit=None):
     if is_notebook(target):
         return notebook_tool(ctx, path=path, action="read")
 
+    # PDF, Word, Excel, PowerPoint, OpenDocument: extracted to text by
+    # ajna.office, with no third-party package, then windowed like any file.
+    from .. import office
+    if office.is_office(target):
+        try:
+            text = office.extract(target)
+        except office.OfficeError as exc:
+            return Result.fail(str(exc))
+        except Exception as exc:  # a damaged file must not crash the turn
+            return Result.fail("cannot read %s: %s" % (ctx.rel(target), exc))
+        lines = text.splitlines()
+        start = max(0, (offset or 1) - 1)
+        window = lines[start:start + (limit or DEFAULT_LIMIT)]
+        note = ""
+        if start + len(window) < len(lines):
+            note = "\n\n(showing lines %d-%d of %d; use offset=%d for more)" % (
+                start + 1, start + len(window), len(lines), start + len(window) + 1)
+        return Result("\n".join(window) + note,
+                      display=ui.c("  %d lines extracted" % len(window), "grey"),
+                      meta={"lines": len(lines)})
+
     # A file over the whole-file cap is still readable a window at a time.
     # Refusing outright made every large log and every generated file
     # invisible to the agent, including with an explicit offset and limit.
@@ -226,6 +247,11 @@ def _read_window(ctx, target, offset, limit):
 )
 def write(ctx, path, content):
     target = ctx.resolve(path)
+    from .. import office
+    if office.kind(target) in office.STRUCTURED:
+        return Result.fail(
+            "%s is a binary document; writing text into it would destroy it. "
+            "Nothing was written." % ctx.rel(target))
     exists = pathexists(target)
 
     old = ""

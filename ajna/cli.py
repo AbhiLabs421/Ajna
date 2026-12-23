@@ -70,6 +70,9 @@ HELP = """\
   /changes           list the turns that changed files
   /review [what]     send an adversarial reviewer over the changes
   /cyber [dir]       find vulnerabilities and prove each one by running it
+  /audit [quick|standard|deep] [dir] [budget=N] [out=DIR]
+                     multi-agent security audit: recon, one hunter per attack
+                     class, a skeptic verifier per finding, report files
   /attack <url>      attack a login endpoint you own, and prove what gets in
   /forge <url> <tok> does the server verify its tokens, or only decode them?
   /imagine [dir]     make a new image from a folder of PNGs, no model needed
@@ -664,6 +667,8 @@ def slash(agent, line, root, permissions, marks=None):
 
     elif cmd == "cyber":
         _cyber(agent, arg, root)
+    elif cmd == "audit":
+        _audit(agent, arg, root)
 
     elif cmd == "attack":
         _attack(arg)
@@ -1764,6 +1769,57 @@ def _attack(arg):
     ui.out("  " + ui.c("%d checks in %.0fs" % (len(authtest.CHECKS),
                                                time.time() - started), "grey"))
     ui.out("")
+
+
+def _audit(agent, arg, root):
+    """Multi-agent security audit of this project (see ajna/hunt.py)."""
+    from . import hunt
+
+    profile, target, budget, out = "standard", root, None, None
+    for part in (arg or "").split():
+        if part in hunt.PROFILES:
+            profile = part
+        elif part.startswith("budget="):
+            try:
+                budget = max(1, int(part[7:]))
+            except ValueError:
+                ui.err("budget must be a number of agent calls")
+                return
+        elif part.startswith("out="):
+            out = os.path.abspath(os.path.expanduser(part[4:]))
+        else:
+            target = os.path.abspath(os.path.join(root, part))
+    if not os.path.isdir(target):
+        ui.err("%s is not a directory" % target)
+        return
+
+    settings = hunt.PROFILES[profile]
+    ui.out("")
+    ui.out("  " + ui.c("security audit of %s" % target, "bold"))
+    ui.out("  " + ui.c("profile %s: up to %d agent calls on your model account; "
+                       "agents only read, nothing here is changed or sent anywhere"
+                       % (profile, budget or settings["budget"]), "grey"))
+    ui.out("")
+
+    def progress(phase, detail):
+        ui.out("  " + ui.c("%-9s" % phase, "bcyan") + " " + ui.c(detail, "grey"))
+
+    started = time.time()
+    try:
+        run = hunt.Audit(target, agent.spawn, profile=profile, budget=budget,
+                         out=out, progress=progress, client=agent.client)
+        doc = run.run()
+    except KeyboardInterrupt:
+        ui.err("audit interrupted")
+        return
+    ui.out("")
+    ui.info(hunt.summary_line(doc) + " in %.0fs" % (time.time() - started))
+    for f in doc["findings"][:12]:
+        colour = "bred" if f["verdict"] == hunt.CONFIRMED else "byellow"
+        ui.out("  " + ui.c("[%s] %s" % (f["severity"].upper(), f["verdict"]), colour)
+               + "  %s  %s:%d" % (f["title"], f["file"], f["line"]))
+    ui.out("")
+    ui.info("report: %s" % os.path.join(run.out, "REPORT.md"))
 
 
 def _cyber(agent, arg, root):

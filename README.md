@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![Tests](https://img.shields.io/badge/tests-988%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1064%20passing-brightgreen)
 
 A terminal coding agent in pure Python: **zero third-party packages**, no build
 step, no virtualenv, and it starts in about a fifth of a second. Bring a key
@@ -24,11 +24,13 @@ actually break, and refuses tests that cannot fail.
 
 ## What's in 0.2
 
-20 built-in tools and a set of checks that run without the model deciding to:
+22 built-in tools and a set of checks that run without the model deciding to:
 
 | | |
 | --- | --- |
 | **Proof, not promises** | `prove` runs the tests before and after a fix to show the fix is what made them pass. `/xray` maps which files are risky to touch: how much depends on each one, and how many tests would notice if it broke. Test files that cannot fail (asserts that only run on an exception, and the like) come back as an error. |
+| **Excel, Word, PDF, PowerPoint** | `read` opens .pdf, .docx, .xlsx, .pptx, .odt and .ods as text, with no library and no Office installed. `sheet` reads ranges, finds cells and writes real .xlsx files; `doc` picks PDF pages and writes .docx from markdown. PDFs locked with no open password (most "secured" bank statements) open too. |
+| **A full security audit** | `/audit quick\|standard\|deep` maps the project, sends one read-only hunter per attack class (any language), gives every finding to a skeptic verifier, and writes REPORT.md. Findings that quote code which is not in the file are thrown out before anyone pays to verify them. |
 | **Security that proves itself** | `audit` finds vulnerabilities in *your* project and keeps only the ones it can demonstrate by running them. |
 | **Code search, offline** | `docs` searches an index of the code installed on this machine (your project, its imports, the stdlib) and returns real signatures, before anything goes to the web. `websearch` and `fetch` are there when it does. |
 | **Long-running work** | start a server or watcher in the background, read its output with `job`, stop it later. Processes that outlive the session are tracked, not lost. |
@@ -190,7 +192,9 @@ needs the opposite; handed a raw line it mis-parses the same command.
 | `websearch` | search the web; pair it with `fetch` on the best result |
 | `job` | list, tail, wait on or stop a background process |
 | `notebook` | read and edit a `.ipynb` by cell |
-| `audit` | find vulnerabilities and prove each one by running it |
+| `audit` | find vulnerabilities and prove each one by running it; `profile` runs the full multi-agent audit |
+| `sheet` | spreadsheets: list sheets, read a range, find a value, write .xlsx/.csv |
+| `doc` | documents: read PDF pages or a deck, find text, write .docx from markdown |
 | `prove` | show a fix works by testing the code before and after it |
 | `agent` | delegate a job to a sub-agent with its own context |
 
@@ -563,6 +567,106 @@ Live, on a real bug, with `gpt-oss:120b`:
 
 The `shell` run said OK and proved nothing. `prove` is the line that means
 something: the same test fails on the code as it was eleven seconds earlier.
+
+## Office documents, with nothing installed
+
+`read report.pdf`, `read budget.xlsx`, `read notes.docx`, `read deck.pptx`
+work the way `read main.py` does: the file comes back as text the model can
+quote. PDFs come back page by page, Word as markdown with its headings,
+lists and tables, Excel as a table with column letters and row numbers so a
+cell can be named back exactly (`C14`), PowerPoint slide by slide in
+presentation order with speaker notes.
+
+None of it uses a third-party package. The formats are read from what they
+are: .xlsx, .docx and .pptx are zip archives of XML; .odt and .ods the same
+for LibreOffice; a PDF is parsed object by object, its streams decompressed,
+its fonts' character maps applied, and its glyphs put back into lines by where
+they sit on the page.
+
+| | reads | writes |
+| --- | --- | --- |
+| `.pdf` | text by page, metadata, encrypted files with no open password (RC4, AES-128, AES-256) | -- (write a .docx; Word saves it as PDF) |
+| `.docx` | headings, numbered and bulleted lists, tables, footnotes, tracked changes accepted | from markdown, with real heading styles |
+| `.xlsx` / `.ods` / `.csv` | values, dates, formulas, every sheet | `.xlsx` with typed cells and formulas, `.csv` |
+| `.pptx` / `.odp` | slides in order, tables, notes | -- |
+| `.xls` / `.doc` / `.ppt` | says so and asks for the modern format | -- |
+
+What was checked, and how:
+
+- Spreadsheets written by `sheet` and documents written by `doc` were opened
+  in Microsoft Excel and Word: no repair prompt, headings arrive as Heading 1,
+  lists as lists, and a written `=B2*2` calculates.
+- Reading was compared against openpyxl, python-docx, python-pptx and PyMuPDF
+  on files those libraries produced, including PDFs encrypted with RC4,
+  AES-128 and AES-256 and PDFs using compressed object streams. AES is checked
+  against the FIPS-197 vectors and against `cryptography` on random data.
+- A real PDF that is not a test fixture turned up a bug: a word with a double
+  letter drawn one glyph at a time ("skill") lost a letter to the code that
+  removes text painted twice to fake bold. That margin is now a hair, and the
+  case is a test.
+
+What it does not do: OCR. A scanned page is a picture; it is reported as an
+image with no text layer, not as an empty page. An AES-256 PDF takes about a
+second to open, because its key derivation is several thousand AES blocks in
+pure Python.
+
+A `write` of plain text to a .docx, .xlsx or .pdf path is refused: it would
+destroy the file.
+
+## A full security audit
+
+`/cyber` proves a narrow set of Python bugs by running them. `/audit` covers
+the rest of a codebase, in any language, with sub-agents:
+
+```
+/audit                 standard: every relevant attack class, one wave
+/audit quick           the three classes with the most surface
+/audit deep src        two hunter waves, and a second verifier per finding
+/audit budget=20 out=./audit-report
+```
+
+1. **Recon** without a model: languages, manifests and CI, and a signal score
+   for each of ten attack classes (web and auth, data isolation, AI and LLM,
+   client side, supply chain, cloud and IaC, APIs and webhooks, memory
+   safety, desktop and mobile, resource exhaustion), with the files each
+   hunter should start from. One agent writes architecture notes.
+2. **Hunt**: one isolated hunter per relevant class, told only its own class.
+3. **Validate**: every candidate goes to a fresh verifier whose job is to
+   prove it wrong.
+4. **Findings**: `findings.json`, each finding confirmed, needs_validation or
+   rejected, with the reason.
+5. **Re-verify** (deep): a second verifier; if the two disagree the finding
+   is downgraded, not kept.
+6. **Report**: `REPORT.md`, `FINDINGS-DETAIL.md`, `NEEDS-VALIDATION.md`, in
+   `~/.ajna/audits/<project>/run-N`.
+
+Where it differs from handing a model a long prompt:
+
+- **Every finding must quote its code, and the quote is checked.** A finding
+  whose quoted line is not in the file is rejected before a verifier is paid
+  to read it. Joining two lines into one or swapping `'` for `"` is allowed;
+  changing the code is not.
+- **Execution outranks opinion.** Python bugs the static scanner recognises
+  are proven against a throwaway copy, as in `/cyber`, and a proof is never
+  overruled by a verifier.
+- **The budget is enforced here**, as a count of agent calls. What it cannot
+  afford to verify is reported as needs_validation, never as confirmed. A
+  provider that says "try again in 11 minutes" stops the audit with that
+  message instead of failing every remaining call.
+- **Runs are compared.** A finding from the previous run whose code is gone is
+  listed as fixed, so a re-run after a fix tells you whether it worked.
+- **Hunters and verifiers can only read**: `read`, `ls`, `glob`, `grep`. No
+  shell, no writes, no network. Nothing needs a sandbox, Node.js or Docker.
+
+One honest run, on a deliberately vulnerable 60-line Flask + OpenAI + browser
+project, with `openai/gpt-oss-20b` on Groq's free tier (9 agent calls, about
+five minutes): confirmed the SQL injection, the command injection, the
+hardcoded key and a missing authorization check; left the DOM XSS as
+needs_validation when the provider's daily limit ran out; missed the open
+redirect and the SSRF. One run finds part of what is there. Run it again, or
+use `deep`, and compare. That run also produced a real bug in the audit: a
+genuine finding rejected because the model quoted two lines as one. The
+check now allows that, and the case is a test.
 
 ## Security auditing that proves itself
 
@@ -1417,7 +1521,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 988 tests
+python -m unittest discover -s tests -v     # 1064 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

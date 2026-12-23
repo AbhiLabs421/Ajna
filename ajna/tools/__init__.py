@@ -236,7 +236,7 @@ def load():
     if _loaded:
         return REGISTRY
     from . import (files, search, shell, misc, agents, web, localdocs, jobs,
-               notebooks, audit, prove, imagegen, imagegen_ops, net)  # noqa: F401
+               notebooks, office, audit, prove, imagegen, imagegen_ops, net)  # noqa: F401
     _loaded = True
     return REGISTRY
 
