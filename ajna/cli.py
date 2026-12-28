@@ -21,6 +21,11 @@ usage:
   ajna "fix the failing test"
   ajna -p "what does main.py do?"     one-shot, prints and exits
   echo "..." | ajna -p                read the prompt from stdin
+  ajna ask ./contracts "what is the notice period?"
+                             answer from a folder of documents (PDF, Word,
+                             Excel, PowerPoint, text), with every quote
+                             checked against the file. Without a model it
+                             shows the matching passages.
 
 options:
   -p, --print            non-interactive; print the answer and exit
@@ -76,6 +81,8 @@ HELP = """\
   /attack <url>      attack a login endpoint you own, and prove what gets in
   /forge <url> <tok> does the server verify its tokens, or only decode them?
   /imagine [dir]     make a new image from a folder of PNGs, no model needed
+  /library <folder> <question>
+                     answer from your documents, every quote checked
   /xray [file]       show what is defended and what is not, or one file's blast radius
   /jwt <token>       decode a JWT here, without pasting it into a website
   /curl <url>        one HTTP request, and exactly what came back
@@ -276,6 +283,9 @@ def main(argv=None):
 
     if opts["no_key"]:
         cfg["api_key_required"] = False
+    asked = _ask_arguments(opts["prompt"])
+    if asked:
+        return _library(cfg, *asked)
     if config.needs_key(cfg):
         ui.warn("no API key configured for provider %r" % cfg.provider)
         ui.out(ui.c("  if this endpoint does not need one, start with --no-key",
@@ -679,6 +689,13 @@ def slash(agent, line, root, permissions, marks=None):
     elif cmd == "imagine":
         _imagine(arg, root)
 
+    elif cmd == "library":
+        parts = _split_arguments(arg)
+        if len(parts) < 2:
+            ui.err("/library <folder or file> <question>")
+        else:
+            _library(agent.cfg, parts[0].strip("\"'"), " ".join(parts[1:]).strip("\"'"),
+                     agent.client, root)
     elif cmd == "xray":
         _xray(arg, root)
 
@@ -1427,6 +1444,125 @@ def _split_arguments(text):
         return shlex.split(text, posix=False)
     except ValueError:
         return text.split()
+
+
+def _ask_arguments(words):
+    """(path, question) when the command line is `ajna ask PATH QUESTION`.
+
+    A prompt may also just begin with the word "ask", so this is only taken
+    as the command when the second word is a real path or looks like one.
+    """
+    if len(words) < 2 or words[0] != "ask":
+        return None
+    import re
+    if len(words) == 2:
+        return (".", words[1]) if " " in words[1].strip() else None
+    path = os.path.expanduser(words[1])
+    if os.path.exists(path) or " " not in path and re.search(r"[\\/]|^\.", path):
+        return path, " ".join(words[2:])
+    return None
+
+
+def _library(cfg, path, question, client=None, root=None):
+    """Answer from a folder of documents; see ajna/library.py for the promise."""
+    from . import library
+
+    target = os.path.abspath(os.path.join(root or os.getcwd(), os.path.expanduser(path)))
+    if not os.path.exists(target):
+        ui.err("%s does not exist" % path)
+        return 2
+    if not question.strip():
+        ui.err('ajna ask <folder or file> "your question"')
+        return 2
+    spinner = ui.Spinner("looking at the files").start()
+    try:
+        with library.Library(target) as lib:
+            state = lib.sync(lambda n, total, name: spinner.update(
+                "reading %d of %d: %s" % (n, total, _short(name))))
+            if not state.passages:
+                spinner.stop()
+                ui.err("no readable documents in %s" % target)
+                _library_notes(state)
+                return 2
+            if client is None and not config.needs_key(cfg):
+                client = Client(cfg)
+            answer, trouble = None, "no model is configured (ajna --setup)"
+            if client is not None:
+                try:
+                    answer = library.ask(
+                        lib, question,
+                        lambda messages: client.complete(messages, max_tokens=2000),
+                        spinner.update)
+                except ProviderError as exc:
+                    trouble = str(exc)
+            hits = answer.hits if answer else lib.search(question)
+            spinner.stop()
+            return _show_library(lib, state, answer, hits, trouble)
+    except KeyboardInterrupt:
+        spinner.stop()
+        ui.warn("stopped; the files already read are kept")
+        return 130
+    except (OSError, library.sqlite3.Error) as exc:
+        spinner.stop()
+        ui.err("the document index could not be used: %s" % exc)
+        return 2
+    finally:
+        spinner.stop()
+
+
+def _show_library(lib, state, answer, hits, trouble):
+    status = answer.status if answer else "passages"
+    ui.out("")
+    if status == "answered":
+        for line in answer.text.splitlines():
+            ui.out("  " + line)
+        for e in answer.evidence:
+            ui.out("")
+            ui.out("  " + ui.c("\u2713 ", "bgreen") + ui.c(e.file, "bold")
+                   + (", " + e.place if e.place else "")
+                   + (ui.c("  " + e.heading, "grey") if e.heading else ""))
+            if e.header:
+                ui.out("    " + ui.c(e.header, "grey"))
+            ui.out("    " + " ".join(filter(None, (
+                ui.c(e.before, "grey") if e.before else "", ui.c(e.quote, "bgreen"),
+                ui.c(e.after, "grey") if e.after else ""))))
+        ui.out("")
+        if answer.figures:
+            ui.warn("not in any line shown above: %s. Check before relying on it."
+                    % ", ".join(answer.figures))
+        if answer.dropped:
+            ui.warn("%d quote%s the model gave %s not in the files, so left out; part of the "
+                    "answer may have no proof" % (len(answer.dropped), "" if len(answer.dropped) == 1
+                                                  else "s", "is" if len(answer.dropped) == 1 else "are"))
+        count = len(answer.evidence)
+        ui.out(ui.c("  %d quote%s checked against the file" % (count, "" if count == 1 else "s"), "grey"))
+    else:
+        ui.warn({
+            "unproven": "the model gave an answer but no line in the files backs it, so it is not shown",
+            "not_found": "these documents do not seem to answer that",
+        }.get(status) or "no answer written: " + trouble)
+        ui.out(ui.c("  closest passages:" if hits else "  nothing in the files matches those words", "grey"))
+        for hit in hits[:3 if answer else 5]:
+            place = lib.place(hit.section, hit.start)
+            ui.out("")
+            ui.out("  " + ui.c(hit.file, "bold") + (", " + place if place else ""))
+            text = " ".join(hit.text.split())
+            ui.out("    " + ui.c(text[:300] + ("..." if len(text) > 300 else ""), "grey"))
+        ui.out("")
+    _library_notes(state)
+    return 0 if status in ("answered", "passages") and hits else 1
+
+
+def _library_notes(state):
+    ui.out(ui.c("  %d file%s, %d passages%s" % (
+        state.files, "" if state.files == 1 else "s", state.passages,
+        "; read %d new or changed in %.1fs" % (state.read, state.seconds) if state.read else ""), "grey"))
+    if state.capped:
+        ui.warn("only the first %d files were read; ask a smaller folder" % state.files)
+    for name, note in state.problems[:6]:
+        ui.out(ui.c("  not fully read: %s: %s" % (name, note), "byellow"))
+    if len(state.problems) > 6:
+        ui.out(ui.c("  ... and %d more not fully read" % (len(state.problems) - 6), "byellow"))
 
 
 def _xray(arg, root):

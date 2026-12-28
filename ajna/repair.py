@@ -56,6 +56,9 @@ TOOL_ALIASES = {
     "internet_search": "websearch", "web": "websearch",
     "brave_search": "websearch", "tavily_search": "websearch",
 
+    "search_documents": "library", "document_search": "library", "rag": "library",
+    "ask_documents": "library", "knowledge_base": "library", "search_docs": "library",
+
     "read_pdf": "read", "pdf_reader": "read", "read_docx": "read",
     "read_word": "read", "read_excel": "read", "read_xlsx": "read",
     "read_pptx": "read", "extract_text": "read", "read_document": "read",

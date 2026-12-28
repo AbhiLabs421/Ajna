@@ -2,11 +2,14 @@
 
 A "clear cache" button that deletes your history is a data-loss bug wearing a
 helpful label. Everything under `~/.ajna` looks alike from the outside -- a
-few folders, some of them large -- and only one of them is actually a cache.
+few folders, some of them large -- and only two of them are actually caches.
 
   index         a search index over this machine's code. Rebuilds itself in
                 seconds. This is the one that is safe, and it is usually all
                 of the size.
+  library       the text and search index of folders given to `ajna ask`.
+                Rebuilds too, but re-reading a big folder of PDFs is slow, so
+                it goes only when named.
   sessions      past conversations. Deleting them is deleting what you and
                 the agent said to each other.
   checkpoints   the file snapshots behind `/undo`. Deleting them removes the
@@ -33,6 +36,8 @@ from .config import HOME_DIR
 STORES = (
     ("index", "index", True,
      "rebuilt automatically the next time code is searched"),
+    ("library", "library", True,
+     "the text of documents you asked about; read again when asked again"),
     ("sessions", "sessions", False,
      "past conversations, gone for good"),
     ("checkpoints", "checkpoints", False,

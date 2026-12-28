@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![Tests](https://img.shields.io/badge/tests-1140%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1170%20passing-brightgreen)
 
 A terminal coding agent in pure Python: **zero third-party packages**, no build
 step, no virtualenv, and it starts in about a fifth of a second. Bring a key
@@ -24,7 +24,7 @@ actually break, and refuses tests that cannot fail.
 
 ## What's in 0.2
 
-35 built-in tools and a set of checks that run without the model deciding to:
+36 built-in tools and a set of checks that run without the model deciding to:
 
 | | |
 | --- | --- |
@@ -34,6 +34,7 @@ actually break, and refuses tests that cannot fail.
 | **Fast and small** | A session starts in ~230 ms and uses ~5 MB above Python. Heavy libraries load only when a tool needs them; PDFs and spreadsheets are read without holding the file several times over. |
 | **Fits free tiers** | Only 15 core tools are sent with each request; the rest are listed by name and sent when a task needs them. A request is about 5k tokens instead of 11k, so it fits limits like Groq's 7k tokens a minute. |
 | **Excel, Word, PDF, PowerPoint** | `read` opens .pdf, .docx, .xlsx, .pptx, .odt and .ods as text, with no library and no Office installed. `sheet` reads ranges, finds cells and writes real .xlsx files; `doc` picks PDF pages and writes .docx from markdown. PDFs locked with no open password (most "secured" bank statements) open too. |
+| **Ask your documents** | `ajna ask ./contracts "what is the notice period?"` answers from a folder of PDFs, Word files, spreadsheets and notes. Every quote is compared with the file by code, not by the model, and printed from the file with its page and the whole sentence around it. An answer no line backs up is not shown. |
 | **A full security audit** | `/audit quick\|standard\|deep` maps the project, sends one read-only hunter per attack class (any language), gives every finding to a skeptic verifier, and writes REPORT.md. Findings that quote code which is not in the file are thrown out before anyone pays to verify them. |
 | **Security that proves itself** | `audit` finds vulnerabilities in *your* project and keeps only the ones it can demonstrate by running them. |
 | **Code search, offline** | `docs` searches an index of the code installed on this machine (your project, its imports, the stdlib) and returns real signatures, before anything goes to the web. `websearch` and `fetch` are there when it does. |
@@ -1690,7 +1691,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1140 tests
+python -m unittest discover -s tests -v     # 1170 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing
