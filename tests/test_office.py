@@ -781,7 +781,7 @@ class ToolTest(Base):
         self.assertIn("- tell people", self.call("doc", path="d.docx").content)
         self.assertIn("ship it", self.call("doc", path="d.docx", action="find", query="SHIP").content)
         self.assertIn("Words:", self.call("doc", path="d.docx", action="info").content)
-        self.assertTrue(self.call("doc", path="d.pdf", action="write", content="x").error)
+        self.assertFalse(self.call("doc", path="d.pdf", action="write", content="x").error)
 
     def test_a_missing_action_is_inferred(self):
         result = self.call("sheet", path="i.xlsx", rows=[["a"], [1]])

@@ -216,7 +216,16 @@ def _sheet_write(ctx, target, rows, many, sheet_name):
       write    create a .docx from `content` written in markdown: # headings,
                - and 1. lists, | tables |, **bold**, *italic*, `code`,
                ``` code blocks ```, > quotes. Overwrites the file.
-               Also writes .md/.txt. (A PDF cannot be written; make a .docx.)
+               Also writes .md/.txt, and .pdf in a fixed report design.
+               For a PDF give ONE of: `content` (markdown); `source`, a file
+               to convert as it is (.md .docx .txt .html .xlsx .csv), which
+               is instant, so never retype a file that exists; or `data`,
+               an invoice.
+    Invoice data: {"from": {"name", "address": [..], "tax_id"}, "to": {...},
+    "number", "date", "due", "currency": "INR", "items": [{"description",
+    "qty", "rate", "tax": 18}], "discount": "5%", "tax_split": ["CGST","SGST"],
+    "payment": {..}, "notes"}. Amounts and totals are worked out for you. Never
+    invent a number, date, rate or tax id: leave it out and say so.
     """,
     {
         "path": {"type": "string", "description": "The document."},
@@ -226,6 +235,8 @@ def _sheet_write(ctx, target, rows, many, sheet_name):
         "query": {"type": "string", "description": "For find: text to look for."},
         "content": {"type": "string", "description": "For write: the document in markdown."},
         "title": {"type": "string", "description": "For write: an optional title line."},
+        "source": {"type": "string", "description": "For write to .pdf: the file to convert."},
+        "data": {"type": "object", "description": "For write to .pdf: the invoice."},
     },
     required=["path"],
     concurrent=False,
@@ -233,14 +244,17 @@ def _sheet_write(ctx, target, rows, many, sheet_name):
     summary=lambda a: "doc %s %s%s" % (a.get("action") or "read", a.get("path", "?"),
                                        " pages " + str(a["pages"]) if a.get("pages") else ""),
 )
-def doc(ctx, path, action=None, pages=None, query=None, content=None, title=None):
+def doc(ctx, path, action=None, pages=None, query=None, content=None, title=None,
+        source=None, data=None):
     if not action:
-        action = "write" if content is not None else ("find" if query else "read")
+        action = "write" if content is not None or source or data else ("find" if query else "read")
     action = action.strip().lower()
     try:
         target = _target(ctx, path)
         ext = office.kind(target)
         if action == "write":
+            if ext == ".pdf":
+                return _pdf_write(ctx, target, content, title, source, data)
             return _doc_write(ctx, target, content, title)
         if not os.path.exists(target):
             return Result.fail("%s does not exist" % ctx.rel(target))
@@ -300,15 +314,32 @@ def _find(text, query):
     return Result("\n".join(hits), display=ui.c("  %d matches" % len(hits), "grey"))
 
 
+def _pdf_write(ctx, target, content, title, source, data):
+    from ..office import topdf
+    if sum(x not in (None, "", {}) for x in (content, source, data)) != 1:
+        return Result.fail("writing a PDF needs exactly one of content, source or data")
+    if source:
+        source = ctx.resolve(source)
+        if not os.path.isfile(source):
+            return Result.fail("%s does not exist" % ctx.rel(source))
+    preview = ui.c("  %s %s%s" % ("overwrite" if os.path.exists(target) else "create", ctx.rel(target),
+                                  " from " + ctx.rel(source) if source else ""), "byellow")
+    if not _confirm_write(ctx, target, preview):
+        return Result.fail("user declined the write to %s" % ctx.rel(target))
+    _prepare(ctx, target)
+    summary, notes = topdf.make(target, source=source, text=content, data=data, title=title)
+    ctx.read_files[target] = os.path.getmtime(target)
+    return Result("Wrote %s (%s). It was opened again and its words compared.%s" % (
+        ctx.rel(target), summary, "".join("\nTell the user: " + n for n in notes)),
+        display=ui.c("  wrote %s, %s" % (ctx.rel(target), summary), "grey"))
+
+
 def _doc_write(ctx, target, content, title):
     ext = office.kind(target)
     if content is None:
         return Result.fail("write needs content")
-    if ext == ".pdf":
-        return Result.fail("doc cannot write PDF. Write a .docx (Word can save "
-                           "it as PDF), or .md.")
     if ext not in (".docx", ".md", ".txt"):
-        return Result.fail("doc writes .docx, .md or .txt, not %s" % (ext or "a file with no extension"))
+        return Result.fail("doc writes .pdf, .docx, .md or .txt, not %s" % (ext or "a file with no extension"))
     preview_lines = content.strip().splitlines()[:12]
     preview = ui.c("  %s %s" % ("overwrite" if os.path.exists(target) else "create",
                                 ctx.rel(target)), "byellow")

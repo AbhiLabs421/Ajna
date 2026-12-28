@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -26,6 +27,10 @@ usage:
                              Excel, PowerPoint, text), with every quote
                              checked against the file. Without a model it
                              shows the matching passages.
+  ajna pdf report.md         make a PDF from a .md, .docx, .txt, .html, .xlsx
+                             or .csv file; no model needed
+  ajna pdf new invoice       start an invoice: fill in invoice.json, then
+                             ajna pdf invoice.json
 
 options:
   -p, --print            non-interactive; print the answer and exit
@@ -83,6 +88,7 @@ HELP = """\
   /imagine [dir]     make a new image from a folder of PNGs, no model needed
   /library <folder> <question>
                      answer from your documents, every quote checked
+  /pdf <file> [out]  make a PDF from a document, sheet or invoice.json
   /xray [file]       show what is defended and what is not, or one file's blast radius
   /jwt <token>       decode a JWT here, without pasting it into a website
   /curl <url>        one HTTP request, and exactly what came back
@@ -283,6 +289,9 @@ def main(argv=None):
 
     if opts["no_key"]:
         cfg["api_key_required"] = False
+    made = _pdf_arguments(opts["prompt"])
+    if made:
+        return _pdf(*made)
     asked = _ask_arguments(opts["prompt"])
     if asked:
         return _library(cfg, *asked)
@@ -689,6 +698,13 @@ def slash(agent, line, root, permissions, marks=None):
     elif cmd == "imagine":
         _imagine(arg, root)
 
+    elif cmd == "pdf":
+        parts = [p.strip("\"'") for p in _split_arguments(arg)]
+        made = _pdf_arguments(["pdf"] + parts)
+        if made:
+            _pdf(*made)
+        else:
+            ui.err("/pdf <file> [out.pdf], or /pdf new invoice")
     elif cmd == "library":
         parts = _split_arguments(arg)
         if len(parts) < 2:
@@ -1446,6 +1462,55 @@ def _split_arguments(text):
         return text.split()
 
 
+def _pdf_arguments(words):
+    """(source, out) for `ajna pdf FILE [OUT]`, ("new", kind), or None for a prompt."""
+    if len(words) not in (2, 3) or words[0] != "pdf":
+        return None
+    if words[1] == "new":
+        return ("new", words[2]) if len(words) == 3 else None
+    if len(words) == 3 and not words[2].lower().endswith(".pdf"):
+        return None
+    if os.path.isfile(words[1]) or re.search(r"\.\w{2,5}$", words[1]) and " " not in words[1]:
+        return words[1], words[2] if len(words) == 3 else None
+    return None
+
+
+def _pdf(source, out):
+    """Make a PDF from a file, without a model (see ajna/office/topdf.py)."""
+    from .office import OfficeError, topdf
+
+    if source == "new":
+        if out != "invoice":
+            ui.err("ajna pdf new invoice is the only one so far")
+            return 2
+        if os.path.exists("invoice.json"):
+            ui.err("invoice.json is already here; it was left alone")
+            return 2
+        from .office import invoice
+        with open("invoice.json", "w", encoding="utf-8") as fh:
+            json.dump(invoice.SAMPLE, fh, indent=2, ensure_ascii=False)
+        ui.info("wrote invoice.json with sample values. Change them, then: ajna pdf invoice.json")
+        return 0
+    if not os.path.isfile(source):
+        ui.err("%s does not exist" % source)
+        return 2
+    target = out or os.path.splitext(source)[0] + ".pdf"
+    if os.path.exists(target) and not topdf.is_ours(target):
+        ui.err("%s exists and was not made by ajna, so it was left alone. Give another name: "
+               "ajna pdf %s other.pdf" % (target, source))
+        return 2
+    started = time.time()
+    try:
+        summary, notes = topdf.make(target, source=source)
+    except (OfficeError, OSError, ValueError) as exc:
+        ui.err(exc)
+        return 1
+    ui.info("%s: %s, %.2fs" % (target, summary, time.time() - started))
+    for note in notes:
+        ui.warn(note)
+    return 0
+
+
 def _ask_arguments(words):
     """(path, question) when the command line is `ajna ask PATH QUESTION`.
 
@@ -1454,7 +1519,6 @@ def _ask_arguments(words):
     """
     if len(words) < 2 or words[0] != "ask":
         return None
-    import re
     if len(words) == 2:
         return (".", words[1]) if " " in words[1].strip() else None
     path = os.path.expanduser(words[1])
