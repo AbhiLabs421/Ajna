@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ajna-cli"
-version = "0.4.1"
+version = "0.4.2"
 description = "A fast, zero-dependency terminal coding agent in pure Python that checks its own work"
 readme = "README.md"
 requires-python = ">=3.8"

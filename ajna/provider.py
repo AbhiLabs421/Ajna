@@ -19,6 +19,7 @@ import time
 from . import __version__
 
 RETRY_STATUS = (408, 409, 429, 500, 502, 503, 504, 529)
+MOST_WAITING = 180          # seconds spent on per-minute limits for one request
 
 
 class ProviderError(Exception):
@@ -55,6 +56,7 @@ class Client:
         self.key = cfg.api_key
         self.timeout = cfg.timeout
         self.usage = {"in": 0, "out": 0, "requests": 0}
+        self.on_wait = None         # called with the seconds of a rate-limit wait
         self.last_error = None      # the most recent failure, for callers that batch
 
     # -- public ---------------------------------------------------------
@@ -88,6 +90,9 @@ class Client:
                     self.usage["in"] += event[1].get("in", 0)
                     self.usage["out"] += event[1].get("out", 0)
                 yield event
+        except _RejectedToolCall as rejected:
+            # The same refusal, but sent after the answer had begun.
+            yield ("tool_calls", rejected.calls)
         finally:
             self.usage["requests"] += 1
             try:
@@ -139,7 +144,7 @@ class Client:
             headers["Authorization"] = "Bearer " + self.key
         return headers
 
-    def _request(self, url, body, headers, attempt=0):
+    def _request(self, url, body, headers, attempt=0, waited=0):
         # Imported here, not at the top: urllib.request drags in http.client
         # and the email package, ~65 ms that every `ajna --version` and every
         # prompt-before-first-request was paying for nothing.
@@ -165,13 +170,20 @@ class Client:
                     # sampling, so the same request usually succeeds next time.
                     return self._request(url, body, headers, attempt + 1)
             wait = _advertised_wait(exc, raw)
-            if exc.code == 429 and wait and wait > 60:
+            if exc.code == 429 and wait and (wait > 60 or waited + wait > MOST_WAITING):
                 # A daily or hourly cap. Three quick retries cannot succeed
                 # and only burn minutes; say how long instead.
                 self.last_error = ("rate limited: the provider says try again in "
                                    "%s" % _minutes(wait))
                 raise ProviderError("%s (HTTP 429 from %s)\n%s"
                                     % (self.last_error, url, detail))
+            if exc.code == 429 and wait:
+                # A limit per minute. The server says when there is room, so
+                # wait that long, and say so: a silent minute looks like a hang.
+                if self.on_wait:
+                    self.on_wait(wait)
+                time.sleep(wait + 0.5)
+                return self._request(url, body, headers, attempt, waited + wait + 0.5)
             if exc.code in RETRY_STATUS and attempt < 3:
                 delay = min(2 ** attempt, 8)
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
@@ -181,7 +193,7 @@ class Client:
                     except ValueError:
                         pass
                 time.sleep(delay)
-                return self._request(url, body, headers, attempt + 1)
+                return self._request(url, body, headers, attempt + 1, waited)
             self.last_error = "HTTP %d" % exc.code
             raise ProviderError("HTTP %d from %s\n%s" % (exc.code, url, detail))
         except urllib.error.URLError as exc:
@@ -289,6 +301,9 @@ class Client:
             except ValueError:
                 continue
             if chunk.get("error"):
+                rejected = _rejected_tool_call(payload)
+                if rejected:
+                    raise _RejectedToolCall(rejected)
                 raise ProviderError(json.dumps(chunk["error"])[:300])
             if chunk.get("usage"):
                 u = chunk["usage"]

@@ -522,6 +522,14 @@ class Agent:
         spinner = ui.Spinner("thinking")
         spinner.start()
 
+        def waiting(seconds):
+            said = "the provider's limit per minute is used up; waiting %d s" % max(1, round(seconds))
+            if spinner._active:
+                spinner.update(said)
+            else:
+                ui.note(said)
+        self.client.on_wait = waiting
+
         text_parts, calls = [], []
         thinking_shown = False
         started = False
