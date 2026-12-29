@@ -27,6 +27,9 @@ usage:
                              Excel, PowerPoint, text), with every quote
                              checked against the file. Without a model it
                              shows the matching passages.
+  ajna search "gold price today"
+                             search the web and print the results; no model
+                             and no key needed (keep the quotes)
   ajna pdf report.md         make a PDF from a .md, .docx, .txt, .html, .xlsx
                              or .csv file; no model needed
   ajna video script.md       make a narrated video (MP4) from text, markdown or
@@ -94,6 +97,7 @@ HELP = """\
   /imagine [dir]     make a new image from a folder of PNGs, no model needed
   /library <folder> <question>
                      answer from your documents, every quote checked
+  /search <words>    search the web and show the results, without the model
   /pdf <file> [out]  make a PDF from a document, sheet or invoice.json
   /video <file>      make a narrated video from a script or text file
   /xray [file]       show what is defended and what is not, or one file's blast radius
@@ -302,6 +306,12 @@ def main(argv=None):
     made = _pdf_arguments(opts["prompt"])
     if made:
         return _pdf(*made)
+    if opts["prompt"][:1] == ["search"] and not opts["print"]:
+        if len(opts["prompt"]) < 3:
+            return _search(cfg, "".join(opts["prompt"][1:]))
+        # Not sent to the web: it may be a request such as `search this code for ...`.
+        ui.info('taking that as a request to the model. To search the web: ajna search "%s"'
+                % " ".join(opts["prompt"][1:]))
     if _video_arguments(opts["prompt"]):
         return _video(opts["prompt"][1:])
     if opts["prompt"][:1] == ["mcp"]:
@@ -724,6 +734,9 @@ def slash(agent, line, root, permissions, marks=None):
 
     elif cmd == "imagine":
         _imagine(arg, root)
+
+    elif cmd == "search":
+        _search(cfg, arg.strip("\"'"))
 
     elif cmd == "pdf":
         parts = [p.strip("\"'") for p in _split_arguments(arg)]
@@ -1546,6 +1559,50 @@ def _pdf(source, out):
 
 
 _VIDEO_OPTIONS = ("--tall", "--1080", "--avatar", "--voice", "--theme")
+
+
+def _search(cfg, query, limit=5):
+    """Search the web and print what came back; no model is involved."""
+    import textwrap
+
+    from .tools import web
+
+    def clean(text):
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", str(text or ""))
+        return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+", " ", text).split())
+
+    query = " ".join(query.split())
+    if not query:
+        ui.err('ajna search "what to look for"')
+        return 2
+    name, key = web.resolve_backend(cfg)
+    if name is None:
+        ui.err(key)
+        return 1
+    spinner = ui.Spinner("searching").start()
+    try:
+        hits, answer, name = web.run(name, key, query, limit, cfg)
+    except web.SearchError as exc:
+        spinner.stop()
+        ui.err(exc)
+        return 1
+    finally:
+        spinner.stop()
+    if not hits:
+        ui.info("nothing found for %r (%s)" % (query, name))
+        return 0
+    wide = max(40, min(ui.width(), 100)) - 5
+    if answer:
+        ui.out("\n" + textwrap.fill(clean(answer), wide, initial_indent="  ", subsequent_indent="  "))
+    for n, hit in enumerate(hits[:limit], 1):
+        said = clean(hit.get("snippet"))
+        said = said[:300].rstrip() + ("…" if len(said) > 300 else "")
+        ui.out("\n%s %s" % (ui.c("%2d." % n, "bcyan"), ui.c(clean(hit.get("title"))[:200] or "(untitled)", "bold")))
+        ui.out("    " + ui.c(clean(hit.get("url")), "cyan"))
+        for line in textwrap.wrap(said, wide):
+            ui.out("    " + ui.c(line, "grey"))
+    ui.out("\n" + ui.c("  %d result%s from %s" % (len(hits[:limit]), "" if len(hits[:limit]) == 1 else "s", name), "grey"))
+    return 0
 
 
 def _video_arguments(words):

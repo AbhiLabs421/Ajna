@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ajna import config, mcp, tools           # noqa: E402
+from ajna import cli, config, mcp, tools           # noqa: E402
 from ajna.tools import web               # noqa: E402
 
 
@@ -158,6 +158,59 @@ class BackendAdapterTest(unittest.TestCase):
             {"title": "Server Name Indication", "snippet": ""}]}})
         hits, _ = web._wikipedia("q", 5, "", {})
         self.assertIn("Server_Name_Indication", hits[0]["url"])
+
+
+class SearchCommandTest(unittest.TestCase):
+    def go(self, *words, backend=None, **settings):
+        self.asked, self.models = [], []
+
+        def answer(query, limit, key, cfg):
+            self.asked.append(query)
+            if backend:
+                raise web.SearchError(backend)
+            return [{"title": "Ti\x1b[2Jtle", "url": "https://a.b/c", "snippet": "नमस्ते " * 99}], None
+
+        def load(*a, **k):
+            cfg = config.Config(config.DEFAULTS)
+            cfg.update({"provider": "groq", "search_provider": "exa"}, **settings)
+            return cfg
+        out = io.StringIO()
+        with mock.patch.dict(web.BACKENDS, exa=answer), mock.patch.object(cli.config, "load", load), \
+                mock.patch.object(cli.config, "needs_key", lambda cfg: self.models.append(1) or True), \
+                mock.patch.object(cli, "setup", lambda cfg: 9), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", out):
+            code = cli.main(list(words))
+        return code, out.getvalue()
+
+    def test_a_quoted_query_is_searched_without_a_model(self):
+        code, said = self.go("search", "gold price today")
+        self.assertEqual((code, self.asked, self.models), (0, ["gold price today"], []))
+        self.assertIn("Title", said)
+        self.assertIn("https://a.b/c", said)
+        self.assertNotIn("[2J", said)
+        self.assertLess(len(said), 700)
+
+    def test_loose_words_are_not_sent_to_the_web(self):
+        _code, said = self.go("search", "this", "code", "for", "secrets")
+        self.assertEqual((self.asked, self.models), ([], [1]))
+        self.assertIn('ajna search "this code for secrets"', said)
+        self.go("-p", "search", "gold")
+        self.assertEqual(self.asked, [])
+
+    def test_failures_have_an_exit_code(self):
+        self.assertEqual(self.go("search")[0], 2)
+        code, said = self.go("search", "x", backend="it is resting")
+        self.assertEqual(code, 1)
+        self.assertIn("it is resting", said)
+        self.assertEqual(self.go("search", "x", search_provider="off")[0], 1)
+        self.assertEqual(self.asked, [])
+
+    def test_the_slash_command(self):
+        from types import SimpleNamespace
+        seen = []
+        with mock.patch.object(cli, "_search", lambda cfg, query: seen.append(query)):
+            cli.slash(SimpleNamespace(cfg={}), '/search "gold price"', ".", None)
+        self.assertEqual(seen, ["gold price"])
 
 
 class SearchToolTest(unittest.TestCase):

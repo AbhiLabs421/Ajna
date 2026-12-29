@@ -378,6 +378,17 @@ picks. **It works with nothing set up**: searches go to
 to DuckDuckGo if Exa does not answer. Your query is sent to those services;
 ajna names them when it asks for permission to search.
 
+You can search without the model too, from the shell or in a session:
+
+```
+ajna search "python 3.15 new features"
+/search python 3.15 new features
+```
+
+In the shell, keep the quotes: `ajna search` followed by several separate words
+is taken as a request to the model, so that `ajna search this code for ...` is
+never sent to a search engine.
+
 DuckDuckGo turns away connections that search often. When it does, ajna leaves
 it alone for ten minutes and says so, rather than trying to get round it.
 
@@ -1729,7 +1740,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1236 tests
+python -m unittest discover -s tests -v     # 1240 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

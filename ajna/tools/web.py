@@ -307,6 +307,19 @@ def resolve_backend(cfg):
     return "free", ""
 
 
+def run(name, key, query, limit, cfg):
+    """Search with a resolved backend. Returns (hits, answer, who answered)."""
+    try:
+        if name == "free":
+            return _free(query, limit, key, cfg)
+        hits, answer = BACKENDS[name](query, limit, key, cfg)
+        return hits, answer, name
+    except SearchError as exc:
+        raise SearchError("%s search failed: %s" % (name, exc))
+    except Exception as exc:
+        raise SearchError("%s search failed: %s: %s" % (name, type(exc).__name__, exc))
+
+
 def _how_to_enable():
     lines = ["The services that need no key did not answer. Wait a while, or use a",
              "key of your own; each of these has a free tier:", ""]
@@ -361,14 +374,9 @@ def websearch(ctx, query, limit=5):
         return Result.fail("user declined the search")
 
     try:
-        if name == "free":
-            hits, answer, name = _free(query, limit, key_or_reason, ctx.cfg)
-        else:
-            hits, answer = BACKENDS[name](query, limit, key_or_reason, ctx.cfg)
+        hits, answer, name = run(name, key_or_reason, query, limit, ctx.cfg)
     except SearchError as exc:
-        return Result.fail("%s search failed: %s" % (name, exc))
-    except Exception as exc:
-        return Result.fail("%s search failed: %s: %s" % (name, type(exc).__name__, exc))
+        return Result.fail(str(exc))
 
     if not hits:
         return Result("No results for %r via %s." % (query, name),
