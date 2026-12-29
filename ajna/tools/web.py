@@ -1,25 +1,28 @@
 """Web search.
 
-There is no reliable keyless general web search. DuckDuckGo's HTML endpoints
-serve an anti-bot page to a plain urllib client, and its Instant Answer API
-returns nothing at all for the technical queries a coding agent actually
-makes. Wikipedia works without a key but answers "python urllib request" with
-articles on Beautiful Soup and Server Name Indication.
+Works with nothing set up. Exa's public MCP server takes searches without a
+key, at a free rate limit, and is asked first; if it cannot answer,
+DuckDuckGo's results page is tried once. DuckDuckGo turns away a connection
+that searches often, and when it does it is left alone for a while, since
+asking again only prolongs that.
 
-So this tool takes a backend and an API key, and every one it supports has a
-free tier. With none configured it says exactly that and how to fix it,
-rather than returning plausible-looking noise the model would then reason
-from.
+A key of your own is used instead when there is one: it has a higher limit,
+and the search goes only where you chose. `"search_provider": "off"` sends
+nothing anywhere.
 
 Configure in ~/.ajna/config.json:
 
     "search_provider": "brave",
     "search_api_key": "..."
 
-or set BRAVE_API_KEY / TAVILY_API_KEY / SERPER_API_KEY / GOOGLE_API_KEY.
+or set BRAVE_API_KEY / TAVILY_API_KEY / SERPER_API_KEY / GOOGLE_API_KEY /
+EXA_API_KEY.
 """
 
 import json
+import re
+import threading
+import time
 import types
 
 from .. import lazy
@@ -34,7 +37,8 @@ from . import Result, register
 from .. import ui
 
 TIMEOUT = 25
-UA = "ajna/0.1"
+UA = "ajna-cli"
+EXA_URL = "https://mcp.exa.ai/mcp"
 
 # provider -> (env var, signup URL, free tier)
 PROVIDERS = {
@@ -47,6 +51,9 @@ PROVIDERS = {
     "google": ("GOOGLE_API_KEY",
                "https://developers.google.com/custom-search/v1/overview",
                "100 queries/day, also needs search_cx"),
+    "exa": ("EXA_API_KEY", "https://dashboard.exa.ai/api-keys",
+            "works without a key, at a lower limit"),
+    "duckduckgo": ("", "", "no key, blocks frequent searches"),
     "searxng": ("", "https://docs.searxng.org", "self-hosted, set searxng_url"),
     "wikipedia": ("", "", "no key, encyclopedia only"),
 }
@@ -142,8 +149,107 @@ def _searxng(query, limit, key, cfg):
             for r in (data.get("results") or [])][:limit], None
 
 
+_exa_server = None
+_exa_lock = threading.Lock()
+
+
+def _exa(query, limit, key, cfg):
+    """Exa's own MCP server, which its docs offer for use without a key."""
+    global _exa_server
+    from .. import mcp
+
+    with _exa_lock:
+        server = _exa_server
+        try:
+            if server is None or server.spec.get("headers", {}).get("x-api-key", "") != key:
+                server = mcp.Server("exa", {"url": EXA_URL, "headers": {"x-api-key": key} if key else {}})
+                server._connect(TIMEOUT)
+                _exa_server = server
+            result = server.call("web_search_exa", {"query": query, "numResults": limit}, timeout=TIMEOUT)
+        except mcp.MCPError as exc:
+            _exa_server = None
+            raise SearchError(str(exc))
+    text = mcp._flatten_content(result)
+    if result.get("isError"):
+        raise SearchError(" ".join(text.split())[:200] or "it reported an error")
+    hits = []
+    for block in re.split(r"(?m)^(?=Title: .*\nURL: )", text):
+        found = re.match(r"Title: (.*)\nURL: (\S+)", block)
+        if found:
+            body = block.split("Highlights:", 1)[-1] if "Highlights:" in block else ""
+            hits.append({"title": found.group(1).strip(), "url": found.group(2),
+                         "snippet": re.sub(r"\s-{3}\s*$", "", body).strip()})
+    if not hits and len(text.strip()) > 200:
+        raise SearchError("its answer has a form this version of ajna does not know")
+    return hits[:limit], None
+
+
+_ddg_rest = 0           # when DuckDuckGo may be asked again
+
+
+def _duckduckgo(query, limit, key, cfg):
+    global _ddg_rest
+    if time.time() < _ddg_rest:
+        raise SearchError("it is turning this connection away; not asked again for %d minutes"
+                          % (1 + (_ddg_rest - time.time()) // 60))
+    req = urllib.request.Request(
+        "https://html.duckduckgo.com/html/", data=urllib.parse.urlencode({"q": query}).encode(),
+        headers={"User-Agent": UA})
+    status = 0
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            status, page = resp.status, resp.read(3000000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        status, page = exc.code, ""
+    except OSError as exc:
+        raise SearchError("cannot reach it: %s" % (getattr(exc, "reason", None) or exc))
+    hits = _read_duckduckgo(page)
+    if status == 200 and (hits or re.search(r'class="[^"]*\bno-results\b', page)):
+        return hits[:limit], None
+    _ddg_rest = time.time() + 600
+    raise SearchError("it is turning this connection away (HTTP %d)" % status)
+
+
+def _read_duckduckgo(page):
+    import html
+
+    def text(markup):
+        return " ".join(html.unescape(re.sub(r"<[^>]*>", "", markup)).split())
+
+    hits = []
+    for block in re.split(r'<div class="result ', page)[1:]:
+        link = re.search(r'class="result__a" href="([^"]*)"[^>]*>(.*?)</a>', block, re.S)
+        if not link or "result--ad" in block[:200]:
+            continue
+        url = html.unescape(link.group(1))
+        inside = re.search(r"[?&]uddg=([^&]+)", url)        # a link through DuckDuckGo's own redirect
+        if inside:
+            url = urllib.parse.unquote(inside.group(1))
+        if not re.match(r"https?://", url):
+            continue
+        said = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', block, re.S)
+        hits.append({"title": text(link.group(2)), "url": url, "snippet": text(said.group(1)) if said else ""})
+    return hits
+
+
+FREE = (("exa", "exa.ai"), ("duckduckgo", "duckduckgo.com"))
+
+
+def _free(query, limit, key, cfg):
+    """No key and nothing chosen: the first service that answers."""
+    failed = []
+    for name, _host in FREE:
+        try:
+            hits, answer = BACKENDS[name](query, limit, "", cfg)
+        except SearchError as exc:
+            failed.append("%s: %s" % (name, exc))
+            continue
+        return hits, answer, name
+    raise SearchError("; ".join(failed) + "\n\n" + _how_to_enable())
+
+
 def _wikipedia(query, limit, key, cfg):
-    import re
     data = _get("https://en.wikipedia.org/w/api.php?action=query&list=search"
                 "&srsearch=%s&format=json&srlimit=%d&srprop=snippet"
                 % (urllib.parse.quote_plus(query), min(limit, 10)))
@@ -160,17 +266,23 @@ def _wikipedia(query, limit, key, cfg):
 
 
 BACKENDS = {"brave": _brave, "tavily": _tavily, "serper": _serper,
-            "google": _google, "searxng": _searxng, "wikipedia": _wikipedia}
+            "google": _google, "searxng": _searxng, "exa": _exa,
+            "duckduckgo": _duckduckgo, "wikipedia": _wikipedia}
 
 
 def resolve_backend(cfg):
-    """Pick a backend and its key. Returns (name, key) or (None, reason)."""
+    """Pick a backend and its key. Returns (name, key) or (None, reason).
+
+    ("free", "") means nothing is set up: use the services that need no key.
+    """
     import os
 
     chosen = (cfg.get("search_provider") or "").strip().lower()
+    if chosen in ("off", "none"):
+        return None, "web search is turned off (search_provider is %r)" % chosen
     if chosen and chosen not in BACKENDS:
         return None, "unknown search_provider %r — choose from %s" % (
-            chosen, ", ".join(sorted(BACKENDS)))
+            chosen, ", ".join(sorted(BACKENDS) + ["off"]))
 
     def key_for(name):
         if name == cfg.get("search_provider") and cfg.get("search_api_key"):
@@ -180,23 +292,24 @@ def resolve_backend(cfg):
 
     if chosen:
         key = key_for(chosen)
-        if PROVIDERS[chosen][0] and not key:
+        if PROVIDERS[chosen][0] and not key and chosen != "exa":
             return None, ("search_provider is %r but no key is set — put it in "
                           "search_api_key or $%s" % (chosen, PROVIDERS[chosen][0]))
         return chosen, key
 
     # No explicit choice: take the first backend that is actually usable.
-    for name in ("brave", "tavily", "serper", "google"):
+    for name in ("brave", "tavily", "serper", "google", "exa"):
         key = key_for(name)
         if key:
             return name, key
     if cfg.get("searxng_url"):
         return "searxng", ""
-    return None, "no search backend configured"
+    return "free", ""
 
 
 def _how_to_enable():
-    lines = ["Web search is not configured. Pick one and set it up:", ""]
+    lines = ["The services that need no key did not answer. Wait a while, or use a",
+             "key of your own; each of these has a free tier:", ""]
     for name in ("brave", "tavily", "serper", "google"):
         env, url, tier = PROVIDERS[name]
         lines.append("  %-9s %-46s %s" % (name, url, tier))
@@ -239,15 +352,19 @@ def websearch(ctx, query, limit=5):
 
     name, key_or_reason = resolve_backend(ctx.cfg)
     if name is None:
-        return Result.fail(key_or_reason + "\n\n" + _how_to_enable())
+        return Result.fail(key_or_reason)
 
     limit = max(1, min(int(limit or 5), 20))
-    if not ctx.permit("search", name, ui.c("  search %r via %s" % (query[:80], name),
+    where = "%s (no key set up; %s if that fails)" % tuple(h for _n, h in FREE) if name == "free" else name
+    if not ctx.permit("search", name, ui.c("  search %r via %s" % (query[:80], where),
                                            "byellow")):
         return Result.fail("user declined the search")
 
     try:
-        hits, answer = BACKENDS[name](query, limit, key_or_reason, ctx.cfg)
+        if name == "free":
+            hits, answer, name = _free(query, limit, key_or_reason, ctx.cfg)
+        else:
+            hits, answer = BACKENDS[name](query, limit, key_or_reason, ctx.cfg)
     except SearchError as exc:
         return Result.fail("%s search failed: %s" % (name, exc))
     except Exception as exc:

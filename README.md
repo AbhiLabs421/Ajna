@@ -196,7 +196,7 @@ needs the opposite; handed a raw line it mis-parses the same command.
 | `todo` | track a multi-step plan |
 | `fetch` | retrieve a URL as text |
 | `docs` | search the code installed here: this project, its imports, the stdlib |
-| `websearch` | search the web; pair it with `fetch` on the best result |
+| `websearch` | search the web, no key needed; pair it with `fetch` on the best result |
 | `job` | list, tail, wait on or stop a background process |
 | `notebook` | read and edit a `.ipynb` by cell |
 | `audit` | find vulnerabilities and prove each one by running it; `profile` runs the full multi-agent audit |
@@ -373,30 +373,32 @@ cannot tell "passed" from "tested nothing" reports good news either way.
 ## Web search
 
 `websearch` returns ranked results; `fetch` then pulls the page the model
-picks. It needs a backend, and every supported one has a free tier:
+picks. **It works with nothing set up**: searches go to
+[Exa](https://exa.ai/docs/reference/exa-mcp), which takes them without a key at a free rate limit, and
+to DuckDuckGo if Exa does not answer. Your query is sent to those services;
+ajna names them when it asks for permission to search.
 
-| backend | free tier | key |
+DuckDuckGo turns away connections that search often. When it does, ajna leaves
+it alone for ten minutes and says so, rather than trying to get round it.
+
+For a higher limit, or to choose who sees your searches, use a key:
+
+| `search_provider` | free tier | key |
 | --- | --- | --- |
 | `brave` | 2,000 queries/month | `BRAVE_API_KEY` |
 | `tavily` | 1,000 credits/month, built for agents | `TAVILY_API_KEY` |
 | `serper` | 2,500 queries, Google results | `SERPER_API_KEY` |
 | `google` | 100 queries/day | `GOOGLE_API_KEY` + `search_cx` |
+| `exa` | works without a key too | `EXA_API_KEY` |
 | `searxng` | self-hosted, no key | set `searxng_url` |
 | `wikipedia` | no key, encyclopedia only | none |
+| `off` | sends nothing anywhere | |
 
 Either export the key or put it in `~/.ajna/config.json`:
 
 ```json
 { "search_provider": "brave", "search_api_key": "..." }
 ```
-
-With nothing configured the tool returns that table and stops. That is
-deliberate. There is no dependable keyless web search: DuckDuckGo's HTML
-endpoints serve an anti-bot page to a plain urllib client, its Instant Answer
-API is empty for technical queries, and Wikipedia answers "python urllib
-request" with articles on Beautiful Soup and Server Name Indication. Returning
-those as web results would be worse than returning nothing, because the model
-would reason from them.
 
 ## Replying in your language
 
@@ -1727,7 +1729,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1211 tests
+python -m unittest discover -s tests -v     # 1236 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

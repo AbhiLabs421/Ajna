@@ -6,13 +6,15 @@ being tested is the adapter and the configuration logic — the parts that
 break silently.
 """
 
+import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ajna import config, tools           # noqa: E402
+from ajna import config, mcp, tools           # noqa: E402
 from ajna.tools import web               # noqa: E402
 
 
@@ -35,11 +37,20 @@ class ResolveBackendTest(unittest.TestCase):
             else:
                 os.environ[env] = value
 
-    def test_nothing_configured_is_reported_not_guessed(self):
-        name, reason = web.resolve_backend(ctx_with(
-            search_provider="", search_api_key="", searxng_url="").cfg)
+    def test_nothing_configured_uses_the_free_services(self):
+        self.assertEqual(web.resolve_backend(ctx_with(
+            search_provider="", search_api_key="", searxng_url="").cfg), ("free", ""))
+
+    def test_off_means_off(self):
+        name, reason = web.resolve_backend(ctx_with(search_provider="off").cfg)
         self.assertIsNone(name)
-        self.assertIn("no search backend", reason)
+        self.assertIn("turned off", reason)
+
+    def test_exa_works_with_and_without_a_key(self):
+        cfg = ctx_with(search_provider="exa", search_api_key="").cfg
+        self.assertEqual(web.resolve_backend(cfg), ("exa", ""))
+        cfg["search_api_key"] = "k"
+        self.assertEqual(web.resolve_backend(cfg), ("exa", "k"))
 
     def test_explicit_provider_with_config_key(self):
         name, key = web.resolve_backend(ctx_with(
@@ -155,16 +166,84 @@ class SearchToolTest(unittest.TestCase):
         self.addCleanup(lambda: setattr(web, "_get", self._old[0]))
         self.addCleanup(lambda: setattr(web, "_post", self._old[1]))
 
-    def test_unconfigured_explains_rather_than_returning_noise(self):
+    def free(self, exa, duck, permit=lambda *a, **k: True):
+        """A search with nothing set up and these two answers."""
         ctx = ctx_with(search_provider="", search_api_key="", searxng_url="")
-        saved = {e: os.environ.pop(e, None)
-                 for e, _, _ in web.PROVIDERS.values() if e}
-        try:
-            result = web.websearch(ctx, query="anything")
-        finally:
-            for env, value in saved.items():
-                if value is not None:
-                    os.environ[env] = value
+        ctx.permit = permit
+
+        def give(answer):
+            def backend(query, limit, key, cfg):
+                self.asked.append(query)
+                if isinstance(answer, str):
+                    raise web.SearchError(answer)
+                return answer, None
+            return backend
+        self.asked = []
+        clean = {k: v for k, v in os.environ.items() if k not in [p[0] for p in web.PROVIDERS.values()]}
+        with mock.patch.dict(web.BACKENDS, exa=give(exa), duckduckgo=give(duck)), \
+                mock.patch.dict(os.environ, clean, clear=True):
+            return web.websearch(ctx, query="q")
+
+    def test_the_first_free_service_that_answers_is_used_and_named(self):
+        hit = [{"title": "T", "url": "https://a.b", "snippet": "s"}]
+        self.assertEqual(self.free(hit, "no").meta["provider"], "exa")
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.free("429", hit).meta["provider"], "duckduckgo")
+
+    def test_the_question_names_both_and_a_no_sends_nothing(self):
+        said = []
+        self.assertTrue(self.free([], [], lambda *a: said.append(a) and False).error)
+        self.assertIn("exa.ai", said[0][2])
+        self.assertIn("duckduckgo.com", said[0][2])
+        self.assertEqual(self.asked, [])
+
+    def test_duckduckgo_is_read_and_left_alone_after_a_refusal(self):
+        page = ('<div class="result results_links web-result "><a rel="nofollow" class="result__a" '
+                'href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.b%2Fc%3Fd%3D1&amp;rut=x">A &amp; <b>B</b></a>'
+                '<a class="result__snippet" href="x">one\n <b>two</b></a></div>'
+                '<div class="result result--ad "><a class="result__a" href="https://ad.x">Ad</a></div>'
+                '<div class="result "><a class="result__a" href="javascript:x()">Bad</a></div>')
+        self.assertEqual(web._read_duckduckgo(page),
+                         [{"title": "A & B", "url": "https://a.b/c?d=1", "snippet": "one two"}])
+        calls = []
+
+        class Reply(io.BytesIO):
+            status = 202
+
+        def refuse(*a, **k):
+            calls.append(a)
+            return Reply(b"are you a robot?")
+        with mock.patch.object(web, "_ddg_rest", 0), mock.patch.object(web.urllib.request, "urlopen", refuse):
+            for _ in range(2):
+                with self.assertRaisesRegex(web.SearchError, "turning this connection away"):
+                    web._duckduckgo("q", 5, "", {})
+        self.assertEqual(len(calls), 1)
+
+    def test_exa_answers_are_read(self):
+        text = ("Title: One\nURL: https://a.b/1\nPublished: N/A\nAuthor: N/A\nHighlights:\nfirst\n\n---\n\n"
+                "Title: Two\nURL: https://a.b/2\nPublished: N/A\nAuthor: N/A\nHighlights:\nTitle: not a result")
+
+        class Server:
+            def __init__(self, name, spec):
+                self.spec = spec
+
+            def _connect(self, timeout):
+                pass
+
+            def call(self, tool, args, timeout):
+                return dict(answer)
+        with mock.patch.object(mcp, "Server", Server), mock.patch.object(web, "_exa_server", None):
+            answer = {"content": [{"type": "text", "text": text}]}
+            hits, _ = web._exa("q", 5, "", {})
+            self.assertEqual([(h["url"], h["snippet"]) for h in hits],
+                             [("https://a.b/1", "first"), ("https://a.b/2", "Title: not a result")])
+            for answer in ({"isError": True, "content": [{"type": "text", "text": "rate limit"}]},
+                           {"content": [{"type": "text", "text": "a new layout " * 40}]}):
+                with self.assertRaises(web.SearchError):
+                    web._exa("q", 5, "", {})
+
+    def test_when_nothing_answers_it_explains_how_to_use_a_key(self):
+        result = self.free("429", "blocked")
         self.assertTrue(result.error)
         self.assertIn("brave", result.content)
         self.assertIn("BRAVE_API_KEY", result.content)

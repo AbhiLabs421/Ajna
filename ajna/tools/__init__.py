@@ -33,7 +33,7 @@ TRIGGERS = [
     (r"secret|api[ _-]?key|credential|leak|token", ("secrets",)),
     (r"base64|\bhash\b|sha-?\d|md5|uuid|\bjwt\b|timestamp|json|encode|decode", ("convert",)),
     (r"installed|version|\bnode\b|docker|system info|which tools|\bram\b|disk", ("sysinfo",)),
-    (r"search the web|google|latest|news|online|internet|look up", ("websearch",)),
+    (r"search the web|web ?search|google|latest|news|online|internet|look up", ("websearch",)),
     (r"signature|documentation|docs for|api of|how do i use", ("docs",)),
     (r"security|vulnerab|audit|pentest|pen-test|exploit", ("audit",)),
     (r"prove|demonstrate the fix|show it works", ("prove",)),

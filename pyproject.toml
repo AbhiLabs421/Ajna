@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ajna-cli"
-version = "0.3.0"
+version = "0.4.0"
 description = "A fast, zero-dependency terminal coding agent in pure Python that checks its own work"
 readme = "README.md"
 requires-python = ">=3.8"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Abhi Singh" }]
+authors = [{ name = "AbhiLabs" }]
 keywords = [
     "coding-agent", "ai-agent", "cli", "terminal", "llm",
     "developer-tools", "ollama", "agentic", "ai-coding-assistant",

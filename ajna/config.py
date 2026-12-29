@@ -72,7 +72,7 @@ DEFAULTS = {
     "mcp_servers": {},       # name -> {url, headers} or {command, args, env, cwd}; disabled
     "checkpoints": True,     # snapshot files before changing them, for /undo
     "shell": "",             # "" = ask once, then powershell | cmd | bash | sh | auto
-    "search_provider": "",   # brave | tavily | serper | google | searxng | wikipedia
+    "search_provider": "",   # "" = your key, else free ones; brave | tavily | serper | google | exa | duckduckgo | searxng | wikipedia | off
     "search_api_key": "",    # or set the provider's own env var
     "search_cx": "",         # google custom search engine id
     "searxng_url": "",       # self-hosted SearXNG, no key needed
