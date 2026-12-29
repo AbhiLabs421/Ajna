@@ -1740,7 +1740,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1240 tests
+python -m unittest discover -s tests -v     # 1243 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

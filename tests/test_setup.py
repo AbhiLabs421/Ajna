@@ -21,6 +21,7 @@ confirming.
 import builtins
 import io
 import os
+import shutil
 import sys
 import unittest
 
@@ -283,6 +284,44 @@ class YesNoTest(unittest.TestCase):
         for word in ("n", "no", "nope", "0"):
             with Answers([word]):
                 self.assertFalse(cli._ask_yes_no("q", True), word)
+
+
+class AnotherProviderForOneRunTest(unittest.TestCase):
+    """`ajna --provider groq` on a machine set up for something else."""
+
+    def load(self, overrides=None, env=(), **saved):
+        import json
+        import tempfile
+        from unittest import mock
+
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "config.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(dict({"provider": "openai", "base_url": "http://localhost:8777", "api_key": "mine",
+                            "model": "local-one"}, **saved), fh)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("AJNA_") and not k.endswith("_API_KEY")}
+        with mock.patch.object(config, "CONFIG_PATH", path), \
+                mock.patch.dict(os.environ, dict(clean, **dict(env)), clear=True):
+            return config.load(overrides)
+
+    def test_nothing_of_the_saved_provider_is_carried_over(self):
+        for overrides, env in (({"provider": "groq"}, {}), (None, {"AJNA_PROVIDER": "groq"})):
+            cfg = self.load(overrides, dict(env, GROQ_API_KEY="g"), mcp_servers={"a": {}})
+            self.assertEqual((cfg.base_url, cfg.api_key), ("https://api.groq.com/openai", "g"))
+            self.assertEqual(cfg.model, config.PROVIDERS["groq"]["default_model"])
+            self.assertEqual(cfg.small_model, cfg.model)
+            self.assertEqual(cfg["mcp_servers"], {"a": {}})
+        self.assertEqual(self.load({"provider": "groq"}).api_key, "")
+
+    def test_what_is_given_for_this_run_still_counts(self):
+        cfg = self.load({"provider": "groq", "base_url": "https://x.y/", "model": "m"}, {"AJNA_API_KEY": "e"})
+        self.assertEqual((cfg.base_url, cfg.model, cfg.api_key), ("https://x.y", "m", "e"))
+
+    def test_the_saved_provider_keeps_its_settings(self):
+        for overrides in (None, {"provider": "openai"}):
+            cfg = self.load(overrides)
+            self.assertEqual((cfg.base_url, cfg.model, cfg.api_key), ("http://localhost:8777", "local-one", "mine"))
 
 
 if __name__ == "__main__":

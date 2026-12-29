@@ -175,6 +175,14 @@ def load(overrides=None):
         except (OSError, ValueError):
             pass  # a corrupt config should never block startup
 
+    # Another provider for this run (--provider, AJNA_PROVIDER): the saved
+    # address, key and model belong to the saved one. Kept, they sent requests
+    # to the old address, or one company's key to another.
+    asked = (overrides or {}).get("provider") or os.environ.get("AJNA_PROVIDER")
+    if asked and asked != cfg["provider"]:
+        for key in ("base_url", "api_key", "model", "small_model", "api_key_required"):
+            cfg[key] = DEFAULTS[key]
+
     for key in DEFAULTS:
         env = os.environ.get("AJNA_" + key.upper())
         if env is not None:
@@ -190,6 +198,8 @@ def load(overrides=None):
         cfg["model"] = preset["default_model"]
     if not cfg["api_key"]:
         cfg["api_key"] = os.environ.get(preset["key_env"], "")
+    if preset["kind"] != "ollama" and cfg["small_model"] == DEFAULTS["small_model"]:
+        cfg["small_model"] = cfg["model"]       # that default only exists at ollama
     cfg["base_url"] = cfg["base_url"].rstrip("/")
     return cfg
 
