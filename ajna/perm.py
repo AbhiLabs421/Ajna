@@ -84,22 +84,29 @@ class Permissions:
                     % (kind, subject))
             return False
 
-        return self._prompt(kind, subject, preview)
+        with ui.asking():
+            # Asked again: "always" may have been the answer to a tool that
+            # was running beside this one.
+            if self._matches(kind, subject):
+                return True
+            return self._prompt(kind, subject, preview)
 
     def _prompt(self, kind, subject, preview):
+        rule = self._suggest_rule(kind, subject)
         title = {"write": "Apply this change to",
                  "shell": "Run this command",
                  "fetch": "Fetch from",
                  "mcp": "Use the MCP tool"}.get(kind, "Allow %s on" % kind)
 
         ui.out("")
+        if kind == "search":
+            title, subject = "Search the web?", ""
         ui.out(ui.c("  %s %s" % (title, ui.c(subject, "bold")), "byellow"))
         if preview:
             ui.out(preview)
             self.showed_preview = True
         ui.out("")
 
-        rule = self._suggest_rule(kind, subject)
         options = ("  %s yes   %s no   %s always allow %s   %s always this session"
                    % (ui.c("[y]", "bgreen"), ui.c("[n]", "bred"),
                       ui.c("[a]", "bcyan"), ui.c(rule, "grey"),

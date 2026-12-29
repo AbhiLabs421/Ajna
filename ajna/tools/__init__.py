@@ -65,6 +65,16 @@ def triggered(text):
     return wanted
 
 
+_SUM_WORDS = re.compile(
+    r"%|\b(total|sum|add|average|percent\w*|pratishat|gst|vat|tax|interest|byaj|emi|discount|"
+    r"multipl\w+|divid\w+|subtract|jod\w*|ghata\w*|guna|bhag|kitn[aei])\b|\u091c\u094b\u0921|\u092a\u094d\u0930\u0924\u093f\u0936\u0924", re.I)
+
+
+def is_a_sum(text):
+    """Does this ask for a figure to be worked out from the figures in it?"""
+    return len(re.findall(r"\d[\d,]*(?:\.\d+)?", text or "")) > 1 and bool(_SUM_WORDS.search(text))
+
+
 def catalog():
     """One line per tool not in CORE, for the system prompt."""
     load()
@@ -321,7 +331,18 @@ def load():
 
 def schemas():
     load()
-    return [REGISTRY[n].schema() for n in ORDER]
+    return [_undented(REGISTRY[n].schema()) for n in ORDER]
+
+
+def _undented(value):
+    """The schema without the indentation its text has in the source."""
+    if isinstance(value, str):
+        return value.replace("\n    ", "\n") if "\n    " in value else value
+    if isinstance(value, dict):
+        return {k: _undented(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_undented(v) for v in value]
+    return value
 
 
 def get(name):

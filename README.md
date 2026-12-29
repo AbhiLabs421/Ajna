@@ -740,6 +740,14 @@ task's wording calls for them (`.xlsx` brings `sheet`, "secret" brings
 `secrets`) or when the model uses one. Set `"tool_set": "all"` in
 `~/.ajna/config.json` to send everything every time.
 
+Holding back core tools as well, on accounts with a small limit, was tried and
+dropped: requests were about a fifth smaller, but asked to put a report in the
+`archive` folder, `gpt-oss-20b` made a zip because `files` was not in front of
+it. New tools go at the end of the list, because servers reuse the part of a
+request that has not changed; Groq does not count that part against the limit,
+though in our test it was reused only some of the time. When a limit per minute
+is reached, ajna waits as long as the server asks and says so.
+
 Measured with `qwen/qwen3.8-27b` on Groq's free tier (7k tokens a minute):
 before, every request failed with HTTP 413; after, it chose `calc` for a GST
 and date question, `sheet` and `doc` to read a spreadsheet cell and a PDF
@@ -1740,7 +1748,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1248 tests
+python -m unittest discover -s tests -v     # 1256 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing

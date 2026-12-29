@@ -287,6 +287,7 @@ class Client:
 
     def _parse_openai(self, resp, cancel):
         acc = {}       # index -> {id, name, args}
+        used = None    # Groq sends the same count twice, so only the last is kept
         for line in resp:
             if cancel is not None and cancel.is_set():
                 break
@@ -306,9 +307,7 @@ class Client:
                     raise _RejectedToolCall(rejected)
                 raise ProviderError(json.dumps(chunk["error"])[:300])
             if chunk.get("usage"):
-                u = chunk["usage"]
-                yield ("usage", {"in": u.get("prompt_tokens", 0),
-                                 "out": u.get("completion_tokens", 0)})
+                used = chunk["usage"]
             for choice in chunk.get("choices") or []:
                 delta = choice.get("delta") or {}
                 if delta.get("reasoning_content"):
@@ -325,6 +324,9 @@ class Client:
                         slot["name"] += fn["name"]
                     if fn.get("arguments"):
                         slot["args"] += fn["arguments"]
+        if used:
+            yield ("usage", {"in": used.get("prompt_tokens") or 0,
+                             "out": used.get("completion_tokens") or 0})
         if acc:
             yield ("tool_calls", [
                 ToolCall(s["id"] or "call_%d" % i, s["name"], s["args"])

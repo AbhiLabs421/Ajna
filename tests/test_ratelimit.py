@@ -58,6 +58,11 @@ class RateLimitTest(unittest.TestCase):
         kind, calls = self.ask(b"event: error\ndata: " + json.dumps(REFUSED).encode() + b"\n\n")[0]
         self.assertEqual((kind, calls[0].name, calls[0].args), ("tool_calls", "websearch", {"query": "python"}))
 
+    def test_a_count_sent_twice_is_counted_once(self):
+        usage = b'data: {"choices":[],"usage":{"prompt_tokens":72,"completion_tokens":5}}\n\n'
+        events = self.ask(usage + usage + b"data: [DONE]\n\n")
+        self.assertEqual(events, [("usage", {"in": 72, "out": 5})])
+
     def test_other_errors_in_mid_stream_are_still_errors(self):
         with self.assertRaisesRegex(provider.ProviderError, "overloaded"):
             self.ask(b'data: {"error": {"message": "overloaded"}}\n\n')

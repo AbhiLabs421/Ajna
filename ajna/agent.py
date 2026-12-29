@@ -383,6 +383,7 @@ class Agent:
         # Tools beyond the core set whose schemas are now being sent: added
         # when a request's wording calls for them or the model uses one.
         self.extra_tools = set()
+        self._sent = []                   # their order in the request, which never changes
         self.max_steps = max_steps or cfg.max_steps
         self.turn = 0
         # When set (by cli, to the session id), every compaction archives the
@@ -410,10 +411,18 @@ class Agent:
         every = tools_mod.schemas()
         if self.tool_filter is None:
             lean = (self.cfg.get("tool_set") or "lean") != "all"
-            wanted = set(tools_mod.CORE) | tools_mod.ALWAYS | self.extra_tools
-            return [s for s in every
-                    if not (s["name"] == "agent" and self.depth >= MAX_DEPTH - 1)
-                    and (not lean or s["name"] in wanted)]
+            core = set(tools_mod.CORE)
+            wanted = core | tools_mod.ALWAYS | self.extra_tools
+            sending = [s for s in every
+                       if not (s["name"] == "agent" and self.depth >= MAX_DEPTH - 1)
+                       and (not lean or s["name"] in wanted)]
+            # What was sent before keeps its place and new tools go last:
+            # servers reuse the part of a request that has not changed, and
+            # Groq does not count that part against the limit.
+            for s in sorted(sending, key=lambda s: s["name"] not in core):
+                if s["name"] not in self._sent:
+                    self._sent.append(s["name"])
+            return sorted(sending, key=lambda s: self._sent.index(s["name"]))
         return [s for s in every if s["name"] in self.tool_filter]
 
     # -- sub-agents -----------------------------------------------------
@@ -453,6 +462,10 @@ class Agent:
             self.add_user(user_input)
             if self.tool_filter is None:
                 self.extra_tools |= tools_mod.triggered(user_input)
+                if len(user_input) < 2000 and tools_mod.is_a_sum(user_input):
+                    # A real model read "never work a number out in your
+                    # head" in the system prompt, did, and was 1.00 out.
+                    self.messages[-1]["content"] += "\n\n[Work the figures out with `calc`.]"
 
         self.cancel.clear()
         self.steps = 0
@@ -703,15 +716,19 @@ class Agent:
     # a wrong nudge here interrupts someone who only asked to be shown some
     # code: nothing written this turn, a block long enough to be a whole
     # file, and a request that asked for something to be made.
-    ASKED_TO_MAKE = ("create", "build", "make", "write", "add", "generate",
-                     "implement", "banao", "bana", "likho")
+    ASKED_TO_MAKE = re.compile(
+        r"\b(?:creat|build|mak(?:e|ing)\b|writ|generat|implement|bana|likh)", re.I)
+    ASKED_TO_ADD = re.compile(r"\badd(?:s|ing)?\b", re.I)      # not "address"
 
     def _was_asked_to_make_something(self):
         """Did the last thing the user said ask for something to exist?"""
         for message in reversed(self.messages):
             if message.get("role") == "user":
-                wanted = str(message.get("content", "")).lower()
-                return any(verb in wanted for verb in self.ASKED_TO_MAKE)
+                wanted = str(message.get("content", ""))
+                if self.ASKED_TO_MAKE.search(wanted):
+                    return True
+                # "add 18% to 1200" wants a figure, not a file.
+                return bool(self.ASKED_TO_ADD.search(wanted)) and not tools_mod.is_a_sum(wanted)
         return False
 
     def _printed_instead_of_wrote(self, final_text):

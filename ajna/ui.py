@@ -161,8 +161,38 @@ def info(msg):
 _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
+_DRAWING = threading.RLock()
+_ASKING = threading.Lock()
+
+
+class asking:
+    """Hold every spinner still while a question is on the screen.
+
+    A tool asks for permission from inside its own spinner, which went on
+    drawing over the question and the answer being typed. Only one question is
+    asked at a time, since several tools can be running at once.
+    """
+
+    count = 0
+
+    def __enter__(self):
+        _ASKING.acquire()
+        with _DRAWING:
+            asking.count += 1
+            if Spinner.on_screen:
+                raw("\r\x1b[2K")
+        return self
+
+    def __exit__(self, *exc):
+        with _DRAWING:
+            asking.count -= 1
+        _ASKING.release()
+
+
 class Spinner:
     """Single-line status indicator with an elapsed-time counter."""
+
+    on_screen = 0
 
     def __init__(self, label="thinking"):
         self.label = label
@@ -177,6 +207,7 @@ class Spinner:
         if not _ENABLED or not sys.stdout.isatty() or self._active:
             return self
         self._active = True
+        Spinner.on_screen += 1
         self._stop.clear()
         self._start = time.time()
         self._thread = threading.Thread(target=self._spin, daemon=True)
@@ -192,10 +223,16 @@ class Spinner:
                 c(frame, "bcyan"), c(self.label, "grey"),
                 c("(%.0fs · esc to interrupt)" % elapsed, "grey"),
             )
-            raw("\r\x1b[2K" + line)
+            with _DRAWING:
+                if asking.count:
+                    self._start += 0.08      # time spent on the answer is not the tool's
+                else:
+                    raw("\r\x1b[2K" + line)
             i += 1
             self._stop.wait(0.08)
-        raw("\r\x1b[2K")
+        with _DRAWING:
+            if not asking.count:
+                raw("\r\x1b[2K")
 
     def update(self, label):
         self.label = label
@@ -207,6 +244,7 @@ class Spinner:
         if self._thread:
             self._thread.join(timeout=0.5)
         self._active = False
+        Spinner.on_screen -= 1
 
 
 # --- streaming markdown -----------------------------------------------------
