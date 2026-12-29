@@ -38,6 +38,10 @@ usage:
         --avatar NAME --voice NAME --tall --1080 --theme NAME
   ajna mcp                   review MCP servers or register one by its URL;
                              `ajna mcp add URL` and `ajna mcp check` in one go
+  ajna testcases brs.docx [out.xlsx] [--template company.xlsx]
+                             write test cases from a requirements document,
+                             and list the requirements left without one
+  ajna brs new [name.docx]   start a BRS: a Word document with sample rows
   ajna pdf new invoice       start an invoice: fill in invoice.json, then
                              ajna pdf invoice.json
 
@@ -98,6 +102,9 @@ HELP = """\
   /library <folder> <question>
                      answer from your documents, every quote checked
   /search <words>    search the web and show the results, without the model
+  /testcases <brs> [out.xlsx] [--template x.xlsx]
+                     test cases from a requirements document
+  /brs new [name]    start a BRS document in Word
   /pdf <file> [out]  make a PDF from a document, sheet or invoice.json
   /video <file>      make a narrated video from a script or text file
   /xray [file]       show what is defended and what is not, or one file's blast radius
@@ -273,6 +280,8 @@ def parse_args(argv):
         elif arg.startswith("--") and "=" in arg:
             key, _, value = arg[2:].partition("=")
             opts["overrides"][key.replace("-", "_")] = value
+        elif arg == "--template" and opts["prompt"][:1] == ["testcases"]:
+            opts["prompt"].append(arg)
         elif arg in _VIDEO_OPTIONS and _video_arguments(opts["prompt"]):
             opts["prompt"].append(arg)
         elif arg.startswith("-") and len(arg) > 1:
@@ -312,6 +321,10 @@ def main(argv=None):
         # Not sent to the web: it may be a request such as `search this code for ...`.
         ui.info('taking that as a request to the model. To search the web: ajna search "%s"'
                 % " ".join(opts["prompt"][1:]))
+    if _brs_arguments(opts["prompt"]):
+        return _new_brs(opts["prompt"][2:])
+    if _testcase_arguments(opts["prompt"]):
+        return _testcases(cfg, opts["prompt"][1:])
     if _video_arguments(opts["prompt"]):
         return _video(opts["prompt"][1:])
     if opts["prompt"][:1] == ["mcp"]:
@@ -745,6 +758,14 @@ def slash(agent, line, root, permissions, marks=None):
             _pdf(*made)
         else:
             ui.err("/pdf <file> [out.pdf], or /pdf new invoice")
+    elif cmd in ("brs", "testcases"):
+        parts = [cmd] + [p.strip("\"'") for p in _split_arguments(arg)]
+        if _brs_arguments(parts):
+            _new_brs(parts[2:])
+        elif _testcase_arguments(parts):
+            _testcases(agent.cfg, parts[1:], agent.client)
+        else:
+            ui.err("/brs new [name.docx], or /testcases <brs.docx> [out.xlsx] [--template company.xlsx]")
     elif cmd == "video":
         parts = ["video"] + [p.strip("\"'") for p in _split_arguments(arg)]
         if _video_arguments(parts):
@@ -1556,6 +1577,105 @@ def _pdf(source, out):
     for note in notes:
         ui.warn(note)
     return 0
+
+
+def _brs_arguments(words):
+    """Is this `ajna brs new [NAME.docx]`? Anything else is a prompt."""
+    return words[:2] == ["brs", "new"] and (len(words) == 2 or len(words) == 3 and words[2].lower().endswith(".docx"))
+
+
+def _new_brs(words):
+    from . import testcases
+    path = words[0] if words else "brs.docx"
+    if os.path.exists(path):
+        ui.err("%s is already here; it was left alone" % path)
+        return 2
+    try:
+        testcases.new_brs(path)
+    except OSError as exc:
+        ui.err(exc)
+        return 1
+    ui.info("wrote %s with sample rows. Change them, then: ajna testcases %s" % (path, path))
+    return 0
+
+
+def _testcase_arguments(words):
+    """(source, out, template) for `ajna testcases FILE [OUT.xlsx] [--template T.xlsx]`, or None."""
+    if words[:1] != ["testcases"]:
+        return None
+    rest, template = list(words[1:]), None
+    if "--template" in rest:
+        i = rest.index("--template")
+        if i + 1 >= len(rest):
+            return None
+        template = rest[i + 1]
+        del rest[i:i + 2]
+    if len(rest) not in (1, 2) or len(rest) == 2 and not rest[1].lower().endswith(".xlsx"):
+        return None
+    if os.path.isfile(rest[0]) or re.search(r"\.\w{2,5}$", rest[0]) and " " not in rest[0]:
+        return rest[0], rest[1] if len(rest) == 2 else None, template
+    return None
+
+
+def _testcases(cfg, words, client=None):
+    """Write test cases from a requirements document; see ajna/testcases.py."""
+    from . import testcases
+    from .office import OfficeError
+
+    source, out, template = _testcase_arguments(["testcases"] + list(words))
+    for needed in (source, template):
+        if needed and not os.path.isfile(needed):
+            ui.err("%s does not exist" % needed)
+            return 2
+    base = os.path.splitext(source)[0] + "-testcases"
+    if out is None:
+        # Testers record results in these files, so one is never written over.
+        out, n = base + ".xlsx", 2
+        while os.path.exists(out):
+            out, n = "%s-%d.xlsx" % (base, n), n + 1
+    elif os.path.exists(out):
+        ui.err("%s exists already and was left alone; give another name" % out)
+        return 2
+    if client is None:
+        if config.needs_key(cfg):
+            ui.err("this needs a model to write the cases: ajna --setup")
+            return 2
+        client = Client(cfg)
+    spinner = ui.Spinner("reading " + _short(source)).start()
+
+    def waiting(seconds):
+        said = "the provider's limit per minute is used up; waiting %d s" % max(1, round(seconds))
+        if spinner._active:
+            spinner.update(said)
+        else:
+            ui.note(said)
+    client.on_wait = waiting
+    try:
+        cases, cover, notes = testcases.make(
+            source, out, lambda messages: client.complete(messages, max_tokens=4000), template,
+            lambda done, total, id: spinner.update("writing cases for %s (%d of %d done)" % (id, done, total)))
+    except KeyboardInterrupt:
+        spinner.stop()
+        ui.warn("stopped; nothing was written")
+        return 130
+    except (OfficeError, OSError, ValueError) as exc:
+        spinner.stop()
+        ui.err(exc)
+        return 1
+    finally:
+        spinner.stop()
+    if not cases:
+        ui.err("no test cases were written")
+    else:
+        lines = testcases.summary(cases, cover).splitlines()
+        ui.info("%s: %s" % (out, lines[0]))
+        for line in lines[1:]:
+            ui.warn(line)
+    for note in notes:
+        ui.info(note)
+    if cases:
+        ui.out(ui.c("  a model wrote these: read them before you rely on them", "grey"))
+    return 0 if cases and not any("stopped answering" in n for n in notes) else 1
 
 
 _VIDEO_OPTIONS = ("--tall", "--1080", "--avatar", "--voice", "--theme")

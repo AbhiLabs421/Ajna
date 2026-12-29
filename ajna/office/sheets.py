@@ -702,11 +702,15 @@ def clean_sheet_name(name, taken):
     return name
 
 
+class Text(str):
+    """A string to be stored as it is: never a number, a date or a formula."""
+
+
 def coerce(value):
     """Turn a JSON-ish value from the model into what a cell should hold.
     Numbers that arrive as strings become numbers, except ones with leading
     zeros, which are identifiers and keep them."""
-    if isinstance(value, str):
+    if isinstance(value, str) and not isinstance(value, Text):
         stripped = value.strip()
         if _looks_numeric(stripped):
             return _number(stripped)
@@ -725,9 +729,13 @@ def coerce(value):
     return value
 
 
-def write_xlsx(path, sheets, bold_header=True):
+def write_xlsx(path, sheets, bold_header=True, looks=None):
     """Write a workbook. `sheets` is [(name, rows)], rows a list of lists.
-    A string starting with '=' is stored as a formula."""
+    A string starting with '=' is stored as a formula, unless it is a Text.
+
+    `looks` makes a sheet a table to work in: one dict per sheet with `widths`
+    and `choices` ({column: allowed values}), for a coloured heading that
+    stays in view, borders, wrapped text, filters and drop-downs."""
     taken = set()
     named = [(clean_sheet_name(name, taken), rows) for name, rows in sheets]
     if not named:
@@ -738,7 +746,7 @@ def write_xlsx(path, sheets, bold_header=True):
     rels = []
     entries = []
     for i, (name, rows) in enumerate(named, 1):
-        parts["xl/worksheets/sheet%d.xml" % i] = _sheet_xml(rows, bold_header)
+        parts["xl/worksheets/sheet%d.xml" % i] = _sheet_xml(rows, bold_header, looks[i - 1] if looks else None)
         overrides.append('<Override PartName="/xl/worksheets/sheet%d.xml" '
                          'ContentType="application/vnd.openxmlformats-officedocument.'
                          'spreadsheetml.worksheet+xml"/>' % i)
@@ -780,22 +788,30 @@ def write_xlsx(path, sheets, bold_header=True):
     return [(name, len(rows)) for name, rows in named]
 
 
-# Style 0 plain, 1 bold (headers), 2 date, 3 date-time.
+# Style 0 plain, 1 bold (headers), 2 date, 3 date-time, 4 table heading, 5 table cell.
 _STYLES = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
     '<numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>'
-    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
-    '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
-    '<fills count="2"><fill><patternFill patternType="none"/></fill>'
-    '<fill><patternFill patternType="gray125"/></fill></fills>'
-    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+    '<fonts count="3"><font><sz val="11"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="11"/><name val="Calibri"/></font>'
+    '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>'
+    '<fills count="3"><fill><patternFill patternType="none"/></fill>'
+    '<fill><patternFill patternType="gray125"/></fill>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E79"/><bgColor indexed="64"/></patternFill></fill></fills>'
+    '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>'
+    '<border>' + "".join('<%s style="thin"><color rgb="FFBFBFBF"/></%s>' % (side, side)
+                         for side in ("left", "right", "top", "bottom")) + '<diagonal/></border></borders>'
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-    '<cellXfs count="4">'
+    '<cellXfs count="6">'
     '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
     '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
     '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
     '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+    '<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" '
+    'applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1">'
+    '<alignment vertical="top" wrapText="1"/></xf>'
     '</cellXfs>'
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
     '</styleSheet>')
@@ -809,13 +825,19 @@ def _serial(value):
     return delta.days + delta.seconds / 86400.0
 
 
-def _sheet_xml(rows, bold_header):
+def _sheet_xml(rows, bold_header, look=None):
     out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">']
     widths = {}
     for row in rows:
         for c, value in enumerate(row if isinstance(row, (list, tuple)) else [row]):
             widths[c] = max(widths.get(c, 0), min(len(show(value)), 60))
+    if look:
+        widths = {}
+        out.append('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" '
+                   'activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>'
+                   + "".join('<col min="%d" max="%d" width="%s" customWidth="1"/>' % (c, c, w)
+                             for c, w in enumerate(look["widths"], 1)) + "</cols>")
     if widths:
         out.append("<cols>")
         for c in sorted(widths):
@@ -832,7 +854,11 @@ def _sheet_xml(rows, bold_header):
             value = coerce(value)
             header = bold_header and r == 0 and isinstance(value, str)
             style = ' s="1"' if header else ""
+            if look:
+                style = ' s="4"' if r == 0 else ' s="5"'
             if value is None or value == "":
+                if look:
+                    cells.append('<c r="%s"%s/>' % (ref, style))
                 continue
             if isinstance(value, bool):
                 cells.append('<c r="%s" t="b"%s><v>%d</v></c>' % (ref, style, value))
@@ -846,7 +872,8 @@ def _sheet_xml(rows, bold_header):
                 cells.append('<c r="%s" s="3"><v>%r</v></c>' % (ref, _serial(value)))
             elif isinstance(value, datetime.date):
                 cells.append('<c r="%s" s="2"><v>%r</v></c>' % (ref, _serial(value)))
-            elif isinstance(value, str) and value.startswith("=") and len(value) > 1:
+            elif (isinstance(value, str) and value.startswith("=") and len(value) > 1
+                  and not isinstance(value, Text)):
                 cells.append('<c r="%s"%s><f>%s</f></c>' % (ref, style, escape(value[1:])))
             else:
                 text = escape(value if isinstance(value, str) else str(value))
@@ -854,7 +881,18 @@ def _sheet_xml(rows, bold_header):
                 cells.append('<c r="%s" t="inlineStr"%s><is><t%s>%s</t></is></c>'
                              % (ref, style, space, text))
         out.append('<row r="%d">%s</row>' % (r + 1, "".join(cells)))
-    out.append("</sheetData></worksheet>")
+    out.append("</sheetData>")
+    if look and rows:
+        out.append('<autoFilter ref="A1:%s%d"/>' % (col_letter(len(rows[0]) - 1), len(rows)))
+        choices = look.get("choices") or {}
+        if choices:
+            out.append('<dataValidations count="%d">' % len(choices))
+            for c, allowed in sorted(choices.items()):
+                out.append('<dataValidation type="list" allowBlank="1" showErrorMessage="1" '
+                           'sqref="%s2:%s%d"><formula1>"%s"</formula1></dataValidation>'
+                           % (col_letter(c), col_letter(c), max(len(rows), 2) + 200, escape(",".join(allowed))))
+            out.append("</dataValidations>")
+    out.append("</worksheet>")
     return "".join(out)
 
 

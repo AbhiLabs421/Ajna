@@ -726,6 +726,27 @@ than its name:
   tools are installed. The only programs it runs are those, with their
   version flag.
 
+## Test cases from a requirements document
+
+```bash
+ajna brs new                                        # a blank BRS in Word, with sample rows
+ajna testcases brs.docx                             # test cases in Excel
+ajna testcases brs.docx --template company.xlsx     # the same, in your own template
+```
+
+The model writes the cases; code does the counting. Each case names the
+requirement it came from, and the Coverage sheet lists every requirement with
+its positive, negative and boundary cases and says which have none. A value
+whose length does not match its title ("20 characters", but 19 long) is pointed
+out. In your own template only the rows that receive cases change; colours,
+drop-downs, formulas and other sheets stay as they were. Existing files are
+never written over.
+
+Requirements are found by their IDs (BR-01, FR-LOGIN-2, US 14). A document
+without IDs has its "must / shall / should" sentences numbered instead, and is
+told so. Read the cases before you rely on them: with `gpt-oss-20b`, four sample
+requirements gave 17 and 18 cases, two of them with a miscounted password.
+
 ## Small requests, for free tiers
 
 Thirty tool schemas are about 8k tokens. On Groq's free tier some models
@@ -1748,7 +1769,7 @@ there were no hooks, no project commands, and no worktree isolation.
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v     # 1256 tests
+python -m unittest discover -s tests -v     # 1273 tests
 python bench/run.py                         # 10 verified agent tasks
 python bench/search_eval.py --ablate        # retrieval accuracy
 python bench/capability_probe.py            # what is still missing
