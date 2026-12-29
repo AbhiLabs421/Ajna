@@ -69,7 +69,7 @@ DEFAULTS = {
     "color": "auto",         # auto | always | never
     "auto_approve": [],      # persisted permission rules, e.g. "shell:git *"
     "yolo": False,           # skip all permission prompts
-    "mcp_servers": {},       # name -> {command, args, env, cwd, disabled}
+    "mcp_servers": {},       # name -> {url, headers} or {command, args, env, cwd}; disabled
     "checkpoints": True,     # snapshot files before changing them, for /undo
     "shell": "",             # "" = ask once, then powershell | cmd | bash | sh | auto
     "search_provider": "",   # brave | tavily | serper | google | searxng | wikipedia
@@ -112,6 +112,31 @@ class Config(dict):
             os.chmod(CONFIG_PATH, 0o600)
         except OSError:
             pass  # best effort; Windows ACLs differ
+
+
+def save_setting(key, value):
+    """Change one setting in the user's file and leave the rest as it is.
+
+    `Config.save` writes what is in force, which includes a key that came from
+    the environment or the command line; registering a server must not put
+    that on disk.
+    """
+    os.makedirs(HOME_DIR, exist_ok=True)
+    kept = {}
+    if os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH, encoding="utf-8") as fh:
+            kept = json.load(fh)        # unreadable: say so, never overwrite it
+        if not isinstance(kept, dict):
+            raise ValueError("%s does not hold settings" % CONFIG_PATH)
+    kept[key] = value
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(kept, fh, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, CONFIG_PATH)
 
 
 def bundled():

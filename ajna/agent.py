@@ -410,7 +410,7 @@ class Agent:
         every = tools_mod.schemas()
         if self.tool_filter is None:
             lean = (self.cfg.get("tool_set") or "lean") != "all"
-            wanted = set(tools_mod.CORE) | self.extra_tools
+            wanted = set(tools_mod.CORE) | tools_mod.ALWAYS | self.extra_tools
             return [s for s in every
                     if not (s["name"] == "agent" and self.depth >= MAX_DEPTH - 1)
                     and (not lean or s["name"] in wanted)]

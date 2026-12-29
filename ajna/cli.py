@@ -33,6 +33,8 @@ usage:
                              a .json script; `ajna video new` writes a sample,
                              `ajna video avatars` draws the presenters
         --avatar NAME --voice NAME --tall --1080 --theme NAME
+  ajna mcp                   review MCP servers or register one by its URL;
+                             `ajna mcp add URL` and `ajna mcp check` in one go
   ajna pdf new invoice       start an invoice: fill in invoice.json, then
                              ajna pdf invoice.json
 
@@ -108,7 +110,8 @@ HELP = """\
                      Wireshark (--keylog FILE). Your own programs only.
   /prove [command]   check the last change against a test, before and after
   /lang [style]      reply language: hinglish, hindi, english, or your own words
-  /mcp               list connected MCP servers and their tools
+  /mcp               review MCP servers, or register one by its URL
+                     (/mcp add URL, /mcp check, /mcp help)
   /shell [name]      choose the shell commands run in
   /plan              read-only mode: look but do not touch
   /auto              stop asking for permission this session
@@ -301,6 +304,16 @@ def main(argv=None):
         return _pdf(*made)
     if _video_arguments(opts["prompt"]):
         return _video(opts["prompt"][1:])
+    if opts["prompt"][:1] == ["mcp"]:
+        from . import mcp, mcpmenu
+        if mcpmenu.is_command(opts["prompt"]):
+            try:
+                return mcpmenu.run(cfg, opts["prompt"][1:])
+            except (OSError, ValueError) as exc:
+                ui.err(exc)
+                return 1
+            finally:
+                mcp.shutdown()
     asked = _ask_arguments(opts["prompt"])
     if asked:
         return _library(cfg, *asked)
@@ -345,11 +358,13 @@ def main(argv=None):
         prune()
         marks = Checkpoint(sid, root)
     ctx = Context(root, cfg, permit=permissions, checkpoint=marks)
-    agent = Agent(cfg, ctx)
-
-    if cfg.get("mcp_servers"):
+    if cfg.get("mcp_servers"):          # before the agent, whose instructions list the tools
         from . import mcp
-        mcp.connect_all(cfg, quiet=opts["print"])
+        mcp.connect_all(cfg, quiet=True)
+        if opts["print"]:
+            for name, why in mcp.FAILED.items():
+                ui.warn("mcp %s: %s" % (name, why))
+    agent = Agent(cfg, ctx)
 
     if opts["continue"]:
         sid = _restore(agent, session.latest(root)) or sid
@@ -378,9 +393,8 @@ def main(argv=None):
 
         return repl(agent, sid, root, prompt_text, permissions, marks)
     finally:
-        if cfg.get("mcp_servers"):
-            from . import mcp
-            mcp.shutdown()
+        if "ajna.mcp" in sys.modules:       # one may have been registered while running
+            sys.modules["ajna.mcp"].shutdown()
         from . import procs
         stopped = procs.stop_all()
         if stopped:
@@ -568,6 +582,10 @@ def repl(agent, sid, root, first_prompt, permissions, marks=None):
         if not line:
             continue
 
+        if line[:3].lower() == "mcp":       # `mcp on`, without the slash
+            from . import mcpmenu
+            if mcpmenu.is_command(line.split()):
+                line = "/" + line
         if line.startswith("/"):
             action = slash(agent, line, root, permissions, marks)
             if action == "exit":
@@ -772,15 +790,16 @@ def slash(agent, line, root, permissions, marks=None):
                 ui.out("      " + ", ".join(touched[:8]))
 
     elif cmd == "mcp":
-        from . import mcp
-        if not mcp.SERVERS:
-            ui.info("no MCP servers connected — configure mcp_servers in %s"
-                    % config.CONFIG_PATH)
-        for name, server in mcp.SERVERS.items():
-            ui.out("  %s  %s" % (ui.c(name, "bcyan"),
-                                 ui.c("%d tools" % len(server.tools), "grey")))
-            for tool in server.tools:
-                ui.out("      %s_%s" % (name, tool.get("name", "?")))
+        from . import mcpmenu
+        before = agent.system
+
+        def refresh():
+            agent.system = _rebuild_prompt(agent, root)
+        try:
+            mcpmenu.run(cfg, _split_arguments(arg), refresh)
+        except (OSError, ValueError) as exc:
+            agent.system = before
+            ui.err(exc)
 
     elif cmd == "init":
         from .prompt import INIT_PROMPT
@@ -2301,6 +2320,11 @@ def _banner(agent, root):
     ui.out("  %s" % ui.c(agent.cfg.model + "  ·  " + _short(root), "grey"))
     if os.environ.get("AJNA_DEBUG"):
         ui.out("  %s" % ui.c("ready in %.0f ms" % ready, "grey"))
+    if "ajna.mcp" in sys.modules:
+        from . import mcpmenu
+        line = mcpmenu.summary()
+        if line:
+            ui.out("  " + ui.c(line, "grey"))
     ui.out("  %s" % ui.c("/help for commands · Ctrl-C to interrupt", "grey"))
     ui.out("")
 

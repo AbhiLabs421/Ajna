@@ -1244,11 +1244,43 @@ its earlier changes are still in place.
 
 ## MCP servers
 
-Configure Model Context Protocol servers in `~/.ajna/config.json`:
+Type `/mcp` (or just `mcp on`) in a session. It asks whether to review the
+servers you have or register a new one. Paste the URL, and ajna connects, shows
+the tools it found, and saves the server only after you say yes. The model can
+use the tools straight away:
+
+```
+› /mcp add https://mcp.deepwiki.com/mcp
+  ✓ connected  DeepWiki offers 3 tools:
+    deepwiki_ask_wiki_question    Ask any question about a GitHub repository…
+    ...
+› what does the wiki of pallets/flask cover?
+```
+
+| | |
+|---|---|
+| `/mcp` | menu: review, or register a new server |
+| `/mcp add URL` | register one; a command works too (`npx -y @scope/server`) |
+| `/mcp check [name]` | connect again and list the tools that answer |
+| `/mcp off NAME`, `/mcp on NAME` | stop or start using one |
+| `/mcp remove NAME` | forget it |
+
+`ajna mcp ...` does the same from the shell, with no model or key needed.
+
+If a server wants a token, ajna asks for it with the typing hidden. It is saved
+in `~/.ajna/config.json`; type `${NAME}` instead to have it read from an
+environment variable. Servers that only accept sign-in through a browser
+(OAuth) do not work yet.
+
+The same settings by hand, in `~/.ajna/config.json`:
 
 ```json
 {
   "mcp_servers": {
+    "tracker": {
+      "url": "https://example.com/mcp",
+      "headers": {"Authorization": "Bearer ${TRACKER_TOKEN}"}
+    },
     "github": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-github"],
@@ -1258,9 +1290,10 @@ Configure Model Context Protocol servers in `~/.ajna/config.json`:
 }
 ```
 
-Their tools are discovered at startup and registered as `<server>_<tool>`;
-`/mcp` lists them. Every remote call asks permission, since a server can do
-anything. With no servers configured this costs nothing at startup.
+Tools are registered as `<server>_<tool>`. Up to 12 are sent with every request;
+beyond that they are listed by name and sent when the request calls for them, so
+a large server does not fill a small model's context. Every remote call asks
+permission and shows what will be sent, since a server can do anything. With no servers configured this costs nothing at startup.
 
 ## Making small models work
 
@@ -1513,7 +1546,8 @@ ajna/
   provider.py   Ollama / OpenAI / Anthropic streaming over urllib
   repair.py     absorbs small-model mistakes before they cost a turn
   checkpoint.py per-turn file snapshots behind /undo
-  mcp.py        MCP client, JSON-RPC over stdio
+  mcp.py        MCP client: servers at a URL or over stdio
+  mcpmenu.py    /mcp: register, check and remove servers
   orphans.py    reclaims jobs a killed session left running
   imaging/      PNG by hand, a generative model with no weights, colour transfer
   serve.py      ajna over HTTP, one workspace per visitor

@@ -46,6 +46,11 @@ TRIGGERS = [
 ]
 _TRIGGERS = []
 
+# Tools that arrived while running (from MCP servers): these go out with every
+# request, and these functions say which others a request's wording calls for.
+ALWAYS = set()
+WANTED = []
+
 
 def triggered(text):
     """Tools a request's wording says will be needed."""
@@ -55,6 +60,8 @@ def triggered(text):
     for pattern, names in _TRIGGERS:
         if pattern.search(text or ""):
             wanted.update(names)
+    for more in WANTED:
+        wanted |= more(text)
     return wanted
 
 
@@ -63,7 +70,7 @@ def catalog():
     load()
     lines = []
     for name in ORDER:
-        if name in CORE:
+        if name in CORE or name in ALWAYS:
             continue
         paragraph = REGISTRY[name].description.strip().split("\n\n")[0]
         first = re.split(r"(?<=\.)\s", " ".join(paragraph.split()))[0]
@@ -216,11 +223,18 @@ def register(name, description, properties, required=(),
                   "required": list(required)}
         tool = Tool(name, description.strip(), params, fn,
                     concurrent=concurrent, mutating=mutating, summary=summary)
+        if name not in REGISTRY:
+            ORDER.append(name)
         REGISTRY[name] = tool
-        ORDER.append(name)
         return fn
 
     return deco
+
+
+def unregister(name):
+    if REGISTRY.pop(name, None):
+        ORDER.remove(name)
+    ALWAYS.discard(name)
 
 
 class Context:

@@ -10,7 +10,6 @@ as `shell:git *` or `write:src/*`.
 """
 
 import fnmatch
-import sys
 
 from . import ui
 
@@ -78,7 +77,7 @@ class Permissions:
         if self._matches(kind, subject):
             return True
 
-        if not sys.stdin.isatty():
+        if not ui.at_keyboard():
             # Non-interactive runs cannot prompt; refuse rather than guess.
             self.denied += 1
             ui.warn("blocked %s (%s) — no terminal to ask on. Use --yolo to allow."
@@ -90,7 +89,8 @@ class Permissions:
     def _prompt(self, kind, subject, preview):
         title = {"write": "Apply this change to",
                  "shell": "Run this command",
-                 "fetch": "Fetch from"}.get(kind, "Allow %s on" % kind)
+                 "fetch": "Fetch from",
+                 "mcp": "Use the MCP tool"}.get(kind, "Allow %s on" % kind)
 
         ui.out("")
         ui.out(ui.c("  %s %s" % (title, ui.c(subject, "bold")), "byellow"))

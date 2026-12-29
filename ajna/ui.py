@@ -382,6 +382,94 @@ def diff(old, new, path="", context=3):
     return "\n".join(shown) + tail + "\n" + summary
 
 
+def at_keyboard():
+    """Is a person there to answer? Windows calls the null device a terminal too."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(
+            ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno())), ctypes.byref(mode)))
+    except Exception:
+        return True
+
+
+def _key():
+    """One key press: 'up', 'down', 'enter', 'esc', or the character."""
+    if os.name == "nt":
+        import msvcrt
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):
+            return {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
+    else:
+        import select
+        import termios
+        import tty
+        fd = sys.stdin.fileno()
+        before = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            ch = os.read(fd, 1).decode("latin-1")
+            if ch == "\x1b" and select.select([fd], [], [], 0.05)[0]:
+                return {"[A": "up", "[B": "down", "OA": "up", "OB": "down"}.get(
+                    os.read(fd, 8).decode("latin-1")[:2], "")
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, before)
+    if ch == "\x03":
+        raise KeyboardInterrupt
+    return {"\r": "enter", "\n": "enter", "\x1b": "esc", "": "esc"}.get(ch, ch)
+
+
+def menu(title, options, key=None):
+    """Choose from [(label, detail)] with the arrow keys. Returns an index or None.
+
+    Where keys cannot be read one by one, the options are numbered instead.
+    """
+    if key is None and not (_ENABLED and at_keyboard() and sys.stdout.isatty()):
+        out("  " + c(title, "bold"))
+        for n, (label, detail) in enumerate(options, 1):
+            out("  %s %s  %s" % (c("%d)" % n, "bcyan"), label, c(detail, "grey")))
+        try:
+            answer = input(c("  number: ", "byellow")).strip()
+        except EOFError:
+            return None
+        return int(answer) - 1 if answer.isdigit() and 1 <= int(answer) <= len(options) else None
+
+    key, at, drawn = key or _key, 0, 0
+    wide = min(max(len(label) for label, _d in options), 40)
+    room = max(3, min(len(options), 12))
+    while True:
+        first = min(max(0, at - room + 1), len(options) - room) if len(options) > room else 0
+        wide_now = max(20, width()) - 1
+        rows = ["  " + c(title[:wide_now - 2], "bold")]
+        for n in range(first, min(first + room, len(options))):
+            label, detail = options[n]
+            label = label[:40].ljust(wide)[:wide_now - 4]
+            detail = " ".join(detail.split())[:max(0, wide_now - 6 - len(label))]
+            rows.append("  %s %s  %s" % (c("❯", "bcyan") if n == at else " ",
+                                         c(label, "bcyan") if n == at else label, c(detail, "grey")))
+        rows.append("  " + c("↑↓ move · Enter choose · Esc back"[:wide_now - 2], "grey"))
+        sys.stdout.write(("\x1b[%dA\r\x1b[J" % drawn if drawn else "") + "\n".join(rows) + "\n")
+        sys.stdout.flush()
+        drawn = len(rows)
+        pressed = key()
+        if pressed in ("up", "k"):
+            at = (at - 1) % len(options)
+        elif pressed in ("down", "j", "\t"):
+            at = (at + 1) % len(options)
+        elif pressed.isdigit() and 1 <= int(pressed) <= len(options):
+            at, pressed = int(pressed) - 1, "enter"
+        if pressed in ("enter", "esc", "q"):
+            chosen = at if pressed == "enter" else None
+            sys.stdout.write("\x1b[%dA\r\x1b[J" % drawn)     # leave one line behind, not the whole menu
+            out("  %s %s" % (c(title, "bold"), c("› " + (options[at][0] if chosen is not None else "back"), "grey")))
+            return chosen
+
+
 def confirm(prompt, default=False):
     """Yes/no prompt that treats a closed stdin as the default."""
     suffix = " [Y/n] " if default else " [y/N] "
