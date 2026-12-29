@@ -67,6 +67,7 @@ TOOL_ALIASES = {
     "write_excel": "sheet", "create_excel": "sheet", "create_spreadsheet": "sheet",
     "write_xlsx": "sheet", "csv": "sheet", "write_csv": "sheet", "sheets": "sheet",
 
+    "make_video": "video", "create_video": "video", "render_video": "video",
     "word": "doc", "docx": "doc", "pdf": "doc", "document": "doc",
     "write_docx": "doc", "create_docx": "doc", "write_word": "doc",
     "create_document": "doc", "pptx": "doc", "powerpoint": "doc",

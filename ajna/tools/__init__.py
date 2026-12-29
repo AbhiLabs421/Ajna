@@ -26,6 +26,7 @@ TRIGGERS = [
     (r"\.(pdf|docx|doc|pptx|ppt|odt|odp)\b|\bpdf\b|word (file|doc)|powerpoint|slides?\b", ("doc",)),
     (r"\b(my|our|these|the|those|all) (documents?|docs|pdfs|papers|files in)\b|folder of|"
      r"\b(contracts?|agreements?|polic(y|ies)|handbook|manuals?|invoices?)\b", ("library",)),
+    (r"\bvideos?\b|\.mp4\b|\breels?\b|avatar|voice-?over|narrat", ("video",)),
     (r"\.(db|sqlite3?)\b|sqlite|database", ("sqlite",)),
     (r"\.(zip|tar|tgz|gz|bz2|xz)\b|unzip|extract|archive|compress", ("archive",)),
     (r"\.ipynb\b|notebook|jupyter", ("notebook",)),
@@ -298,7 +299,7 @@ def load():
     if _loaded:
         return REGISTRY
     from . import (files, search, shell, misc, agents, web, localdocs, jobs,
-               notebooks, office, librarytool, gittool, fileops, staticcheck, utility,
+               notebooks, office, librarytool, videotool, gittool, fileops, staticcheck, utility,
                    datatools, code, audit, prove, imagegen, imagegen_ops, net)  # noqa: F401
     _loaded = True
     return REGISTRY

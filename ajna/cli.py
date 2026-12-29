@@ -29,6 +29,10 @@ usage:
                              shows the matching passages.
   ajna pdf report.md         make a PDF from a .md, .docx, .txt, .html, .xlsx
                              or .csv file; no model needed
+  ajna video script.md       make a narrated video (MP4) from text, markdown or
+                             a .json script; `ajna video new` writes a sample,
+                             `ajna video avatars` draws the presenters
+        --avatar NAME --voice NAME --tall --1080 --theme NAME
   ajna pdf new invoice       start an invoice: fill in invoice.json, then
                              ajna pdf invoice.json
 
@@ -89,6 +93,7 @@ HELP = """\
   /library <folder> <question>
                      answer from your documents, every quote checked
   /pdf <file> [out]  make a PDF from a document, sheet or invoice.json
+  /video <file>      make a narrated video from a script or text file
   /xray [file]       show what is defended and what is not, or one file's blast radius
   /jwt <token>       decode a JWT here, without pasting it into a website
   /curl <url>        one HTTP request, and exactly what came back
@@ -261,6 +266,8 @@ def parse_args(argv):
         elif arg.startswith("--") and "=" in arg:
             key, _, value = arg[2:].partition("=")
             opts["overrides"][key.replace("-", "_")] = value
+        elif arg in _VIDEO_OPTIONS and _video_arguments(opts["prompt"]):
+            opts["prompt"].append(arg)
         elif arg.startswith("-") and len(arg) > 1:
             ui.err("unknown option %s (try --help)" % arg)
             raise SystemExit(2)
@@ -292,6 +299,8 @@ def main(argv=None):
     made = _pdf_arguments(opts["prompt"])
     if made:
         return _pdf(*made)
+    if _video_arguments(opts["prompt"]):
+        return _video(opts["prompt"][1:])
     asked = _ask_arguments(opts["prompt"])
     if asked:
         return _library(cfg, *asked)
@@ -705,6 +714,12 @@ def slash(agent, line, root, permissions, marks=None):
             _pdf(*made)
         else:
             ui.err("/pdf <file> [out.pdf], or /pdf new invoice")
+    elif cmd == "video":
+        parts = ["video"] + [p.strip("\"'") for p in _split_arguments(arg)]
+        if _video_arguments(parts):
+            _video(parts[1:])
+        else:
+            ui.err("/video <script.json or .md> [out.mp4], /video new, or /video avatars")
     elif cmd == "library":
         parts = _split_arguments(arg)
         if len(parts) < 2:
@@ -1506,6 +1521,85 @@ def _pdf(source, out):
         ui.err(exc)
         return 1
     ui.info("%s: %s, %.2fs" % (target, summary, time.time() - started))
+    for note in notes:
+        ui.warn(note)
+    return 0
+
+
+_VIDEO_OPTIONS = ("--tall", "--1080", "--avatar", "--voice", "--theme")
+
+
+def _video_arguments(words):
+    """True for `ajna video FILE ...`, `video new` and `video avatars`, not for a prompt."""
+    if len(words) < 2 or words[0] != "video":
+        return False
+    if words[1] in ("new", "avatars") and len(words) == 2:
+        return True
+    return " " not in words[1] and bool(re.search(r"\.(json|md|markdown|txt)$", words[1], re.I))
+
+
+def _video(words):
+    """Make a video from a file, without a model (see ajna/video)."""
+    import subprocess
+
+    from . import video
+
+    def fresh(path):
+        if os.path.exists(path):
+            ui.err("%s is already here; it was left alone" % path)
+        return not os.path.exists(path)
+
+    options, files, words = {}, [], list(words)
+    while words:
+        word = words.pop(0)
+        if word == "--tall":
+            options["shape"] = "tall"
+        elif word == "--1080":
+            options["quality"] = 1080
+        elif word in ("--avatar", "--voice", "--theme"):
+            if not words:
+                ui.err("%s needs a name" % word)
+                return 2
+            options[word[2:]] = words.pop(0)
+        elif word.startswith("--") or len(files) == 2:
+            ui.err("ajna video does not know %r" % word)
+            return 2
+        else:
+            files.append(word)
+    try:
+        if files[0] == "new":
+            if not fresh("video.json"):
+                return 2
+            with open("video.json", "w", encoding="utf-8") as fh:
+                json.dump(video.SAMPLE, fh, indent=2, ensure_ascii=False)
+            ui.info("wrote video.json. Change the words, then: ajna video video.json")
+            return 0
+        if files[0] == "avatars":
+            if not fresh("avatars.png"):
+                return 2
+            video.presenters("avatars.png")
+            ui.info("avatars.png shows them: %s" % ", ".join(video.AVATARS))
+            return 0
+        source = files[0]
+        if not os.path.isfile(source):
+            ui.err("%s does not exist" % source)
+            return 2
+        target = files[1] if len(files) == 2 else os.path.splitext(source)[0] + ".mp4"
+        if os.path.exists(target) and not video.is_ours(target):
+            ui.err("%s exists and was not made by ajna, so it was left alone. Give another name: "
+                   "ajna video %s other.mp4" % (target, source))
+            return 2
+        spinner = ui.Spinner("getting the voice ready").start()
+        try:
+            summary, notes = video.make(
+                target, source=source, options=options,
+                progress=lambda n, total: spinner.update("drawing frame %d of %d" % (n, total)))
+        finally:
+            spinner.stop()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        ui.err(exc)
+        return 1
+    ui.info("%s: %s" % (target, summary))
     for note in notes:
         ui.warn(note)
     return 0

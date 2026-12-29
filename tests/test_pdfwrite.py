@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from ajna import cli, config, tools                                # noqa: E402
+from ajna import cli, config, tools, ui                                # noqa: E402
 from ajna.office import OfficeError, docx, invoice, pdf, pdfwrite, sheets, topdf   # noqa: E402
 
 BASE = {"from": {"name": "Kestrel Works"}, "to": "Harbour Estates", "number": "7", "date": "1 May 2026"}
@@ -193,6 +193,7 @@ class ConvertTest(Case):
             topdf.make(self.out, source=self.path("e.exe", "x"))
 
     def run_cli(self, *words):
+        self.addCleanup(setattr, ui, "_ENABLED", ui._ENABLED)        # --no-color is for this run only
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = cli.main(list(words) + ["--no-color"])
